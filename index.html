@@ -35,6 +35,15 @@ const CONFIG = {
   },
   tower: { hp: 1100, dmg: 75, range: 400, atkCd: 1.0, radius: 34, projSpeed: 850 },
   base:  { hp: 2600, dmg: 110, range: 460, atkCd: 0.9, radius: 70, projSpeed: 900 },
+  abilities: {
+    Q: { cd: 5, range: 760, speed: 1150, dmg: 95, radius: 16 },               // skillshot
+    W: { cd: 8, distance: 330, duration: 0.18, dmg: 45, hitRadius: 34 },      // dash
+    E: { cd: 7, radius: 230, dmg: 80 },                                       // AoE around hero
+  },
+  ai: {
+    think: 0.15, retreatHp: 0.3, healedHp: 0.95, fightRange: 650, farmRange: 480, pushRange: 700,
+    fightHpRatio: 0.85, diveHp: 0.22, laneRethink: 12, frontOffset: 110, aimError: 26, lead: 0.8, eMinMinions: 3,
+  },
   sim: { maxStep: 1 / 30, fastMul: 3, repath: 0.5, pathIterLimit: 9000 },
   camera: { lerp: 12 },
 };
@@ -55,6 +64,17 @@ function segDist(px, py, ax, ay, bx, by) {
 function fmtTime(s) {
   s = Math.max(0, Math.floor(s));
   return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+}
+function laneProject(pts, x, y) {   // arc length of the closest point on a polyline
+  let acc = 0, best = Infinity, bs = 0;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = pts[i], b = pts[i + 1], dx = b.x - a.x, dy = b.y - a.y, L = Math.hypot(dx, dy);
+    const t = clamp(((x - a.x) * dx + (y - a.y) * dy) / (L * L), 0, 1);
+    const d = Math.hypot(x - (a.x + dx * t), y - (a.y + dy * t));
+    if (d < best) { best = d; bs = acc + t * L; }
+    acc += L;
+  }
+  return { s: bs, d: best };
 }
 function polyLength(pts) { let L = 0; for (let i = 0; i < pts.length - 1; i++) L += dist(pts[i], pts[i + 1]); return L; }
 function pointAlong(pts, d) {
@@ -229,7 +249,7 @@ const G = {
   stats: { kills: 0, deaths: 0, towersDestroyed: [0, 0] },   // towersDestroyed[team] = towers that team destroyed
   cam: { x: 0, y: 0 }, mouse: { sx: 0, sy: 0, x: 0, y: 0 },
 };
-const HOOKS = { onDeath: [], onHit: [] };   // extension points (ink layer etc.)
+const HOOKS = { onDeath: [], onHit: [], onAbility: [] };   // extension points (ink layer etc.)
 
 function newMatch() {
   nextId = 1;
@@ -249,7 +269,8 @@ function newMatch() {
     }
     const sp = spawnPoint(team);
     const h = makeUnit('hero', team, sp.x, sp.y);
-    h.order = null; h.isPlayer = team === 0;
+    h.order = null; h.isPlayer = team === 0; h.cd = { Q: 0, W: 0, E: 0 }; h.dash = null;
+    h.state = 'lane'; h.lane = null; h.vx = 0; h.vy = 0;
     G.units.push(h);
     if (team === 0) G.player = h; else G.enemyHero = h;
   }
@@ -468,10 +489,14 @@ function updateHeroCommon(h, dt) {
     if (h.respawnT <= 0) {
       const sp = spawnPoint(h.team);
       h.x = sp.x; h.y = sp.y; h.hp = h.maxHp; h.dead = false; h.order = null; h.target = null; h.path = null; h.aggroT = 0;
+      h.dash = null; h.state = 'lane'; h.lane = null; h.lx = h.x; h.ly = h.y;
     }
     return false;
   }
+  for (const k in h.cd) if (h.cd[k] > 0) h.cd[k] -= dt;
+  h.vx = (h.x - (h.lx ?? h.x)) / dt; h.vy = (h.y - (h.ly ?? h.y)) / dt; h.lx = h.x; h.ly = h.y;
   h.hp = Math.min(h.maxHp, h.hp + CONFIG.hero.regen * dt);
+  if (h.dash) { updateDash(h, dt); return false; }
   return true;
 }
 function updatePlayer(h, dt) {
@@ -485,17 +510,216 @@ function updatePlayer(h, dt) {
   const t = nearestEnemy(h, h.range, v => v.kind !== 'hero') || nearestEnemy(h, h.range);
   if (t && h.atkT <= 0) performAttack(h, t);
 }
-// Placeholder enemy hero brain (replaced by full state machine in phase 2)
-function updateEnemyHero(h, dt) {
-  const base = CONFIG.bases[h.team];
-  if (h.hp < h.maxHp * 0.3 || h.retreating) {
-    h.retreating = h.hp < h.maxHp * 0.95;
-    steerTo(h, base.x, base.y, dt, 120); return;
+/* ---------- ABILITIES (shared by player and AI) ---------- */
+function abilityFx(type, x, y, team, extra) {
+  if (type === 'Q') G.effects.push({ type: 'qhit', x, y, team, t: 0, dur: 0.45 });
+  for (const f of HOOKS.onAbility) f(type, x, y, team, extra);
+}
+function castQ(h, tx, ty) {
+  const A = CONFIG.abilities.Q;
+  if (h.dead || h.cd.Q > 0 || h.dash) return false;
+  const ang = Math.atan2(ty - h.y, tx - h.x);
+  h.face = ang; h.cd.Q = A.cd;
+  G.projectiles.push({ kind: 'q', x: h.x + Math.cos(ang) * h.r, y: h.y + Math.sin(ang) * h.r,
+    vx: Math.cos(ang) * A.speed, vy: Math.sin(ang) * A.speed, left: A.range, team: h.team, src: h, dmg: A.dmg, r: A.radius });
+  return true;
+}
+function castW(h, tx, ty) {
+  const A = CONFIG.abilities.W;
+  if (h.dead || h.cd.W > 0 || h.dash) return false;
+  const ang = Math.atan2(ty - h.y, tx - h.x);
+  const len = Math.min(A.distance, Math.max(60, Math.hypot(tx - h.x, ty - h.y)));
+  h.face = ang; h.cd.W = A.cd;
+  h.dash = { vx: Math.cos(ang) * len / A.duration, vy: Math.sin(ang) * len / A.duration, t: A.duration, hit: new Set(), sx: h.x, sy: h.y };
+  if (h.order && h.order.type === 'move') h.order = null;
+  h.path = null;
+  return true;
+}
+function updateDash(h, dt) {
+  const A = CONFIG.abilities.W, d = h.dash, step = Math.min(dt, d.t);
+  d.t -= step;
+  const ox = h.x, oy = h.y;
+  tryMove(h, h.x + d.vx * step, h.y + d.vy * step);
+  for (const u of G.units) {
+    if (u.isStructure || d.hit.has(u.id) || !canDamage(h, u)) continue;
+    if (dist(h, u) < A.hitRadius + u.r) { d.hit.add(u.id); dealDamage(h, u, A.dmg, 'W'); }
   }
-  const t = nearestEnemy(h, 380);
-  if (t) { engage(h, t, dt); return; }
-  const pts = lanePointsFor(h.team, 'mid');
-  steerTo(h, pts[1].x * 0.5 + pts[0].x * 0.5, pts[1].y * 0.5 + pts[0].y * 0.5, dt, 30);
+  if (h.dead) { h.dash = null; return; }
+  if (d.t <= 0 || (h.x === ox && h.y === oy)) {
+    G.effects.push({ type: 'streak', x: d.sx, y: d.sy, x2: h.x, y2: h.y, team: h.team, t: 0, dur: 0.4 });
+    abilityFx('W', h.x, h.y, h.team, { sx: d.sx, sy: d.sy, hits: d.hit.size });
+    h.dash = null;
+  }
+}
+function castE(h) {
+  const A = CONFIG.abilities.E;
+  if (h.dead || h.cd.E > 0 || h.dash) return false;
+  h.cd.E = A.cd;
+  let hits = 0;
+  for (const u of G.units) {
+    if (u.isStructure || !canDamage(h, u)) continue;
+    if (dist(h, u) <= A.radius + u.r) { dealDamage(h, u, A.dmg, 'E'); hits++; }
+  }
+  G.effects.push({ type: 'ering', x: h.x, y: h.y, team: h.team, t: 0, dur: 0.35, r: A.radius });
+  abilityFx('E', h.x, h.y, h.team, { hits });
+  return true;
+}
+
+/* ---------- ENEMY AI HERO: state machine (lane / fight / push / retreat / heal) ---------- */
+function structureCovering(team, x, y, margin, enemyOf) {
+  // enemyOf=true: structures hostile to `team`; false: structures of `team`
+  for (const s of G.units) {
+    if (!s.isStructure || !s.alive) continue;
+    if (enemyOf ? s.team === team : s.team !== team) continue;
+    if (Math.hypot(s.x - x, s.y - y) <= s.range + margin) return s;
+  }
+  return null;
+}
+const minionsOf = (team, lane) => G.units.filter(m => m.isMinion && m.alive && m.team === team && (!lane || m.lane === lane));
+function towerTanked(s, team) { // structure s is busy with minions of `team`
+  return G.units.some(m => m.isMinion && m.alive && m.team === team && dist(m, s) <= s.range + m.r);
+}
+function aiChooseLane(h) {
+  const p = G.player, myBase = CONFIG.bases[h.team];
+  let best = 'mid', bs = -Infinity;
+  for (const lane of LANE_NAMES) {
+    let s = Math.random() * 0.6 + (lane === 'mid' ? 0.4 : 0);
+    for (const m of minionsOf(1 - h.team, lane)) s += clamp(1.4 - dist(m, myBase) / 2000, 0, 1.4) * 0.5; // defend pushes
+    if (isActive(p) && laneProject(LANES[lane], p.x, p.y).d < 260) s += 1.5;                             // follow the player
+    const alive = G.units.filter(t => t.kind === 'tower' && t.team === h.team && t.lane === lane && t.alive).length;
+    s += (2 - alive) * 0.6;                                                                              // protect weakened lanes
+    if (s > bs) { bs = s; best = lane; }
+  }
+  return best;
+}
+function aiWantsFight(h, p) {
+  const C = CONFIG.ai;
+  if (!isActive(p)) return false;
+  const d = dist(h, p);
+  if (d > C.fightRange) return false;
+  const mine = h.hp / h.maxHp, theirs = p.hp / p.maxHp;
+  const recentlyHit = h.lastAttacker === p && G.time - h.lastHurtT < 1.5;
+  let fav = mine >= theirs * C.fightHpRatio || theirs < 0.3 || (recentlyHit && mine > 0.45);
+  if (h.cd.Q <= 0 && h.cd.E <= 0 && mine > 0.5) fav = fav || mine >= theirs * 0.65;
+  if (structureCovering(h.team, p.x, p.y, 0, false) && mine > 0.4) fav = true;           // player is under MY tower
+  const covered = structureCovering(h.team, p.x, p.y, 40, true);                         // player is under THEIR tower
+  if (covered && !(theirs < C.diveHp && mine > 0.5)) return false;
+  return fav;
+}
+function aiPushTarget(h) {
+  const C = CONFIG.ai;
+  let best = null, bd = Infinity;
+  for (const s of G.units) {
+    if (!s.isStructure || !canDamage(h, s) || dist(h, s) > C.pushRange) continue;
+    if (s.target === h || !towerTanked(s, h.team)) continue;
+    const d = dist(h, s);
+    if (d < bd) { bd = d; best = s; }
+  }
+  return best;
+}
+function aiFrontPoint(h) {
+  const C = CONFIG.ai, pts = lanePointsFor(h.team, h.lane), enemyBase = CONFIG.bases[1 - h.team];
+  let sFront = -1;
+  for (const m of minionsOf(h.team, h.lane)) sFront = Math.max(sFront, laneProject(pts, m.x, m.y).s);
+  let s;
+  if (sFront >= 0) s = sFront - C.frontOffset;
+  else {
+    const towers = G.units.filter(t => t.kind === 'tower' && t.team === h.team && t.lane === h.lane && t.alive);
+    s = towers.length ? Math.max(...towers.map(t => laneProject(pts, t.x, t.y).s)) + 60 : CONFIG.base.radius + 120;
+  }
+  // never park inside an untanked enemy structure's range
+  for (const st of G.units) {
+    if (!st.isStructure || !st.alive || st.team === h.team || towerTanked(st, h.team)) continue;
+    const ss = laneProject(pts, st.x, st.y).s;
+    if (s > ss - st.range - 50) s = Math.min(s, ss - st.range - 50);
+  }
+  s = Math.max(s, 80);
+  const pt = pointAlong(pts, s);
+  return snapToOpen(pt.x, pt.y);
+}
+function aiFight(h, p, dt) {
+  const A = CONFIG.abilities, C = CONFIG.ai, d = dist(h, p);
+  if (h.cd.Q <= 0 && d < A.Q.range * 0.95 && los(h.x, h.y, p.x, p.y)) {
+    const t = (d / A.Q.speed) * C.lead;
+    castQ(h, p.x + p.vx * t + rand(-C.aimError, C.aimError), p.y + p.vy * t + rand(-C.aimError, C.aimError));
+  }
+  if (h.cd.E <= 0 && d < A.E.radius + p.r - 15) castE(h);
+  if (h.cd.W <= 0 && d > h.range + 40 && d < h.range + A.W.distance && p.hp / p.maxHp < 0.5 &&
+      !structureCovering(h.team, p.x, p.y, 0, true)) castW(h, p.x, p.y);
+  if (!h.dash) engage(h, p, dt);
+}
+function aiLane(h, dt) {
+  const A = CONFIG.abilities, C = CONFIG.ai, p = G.player;
+  let tgt = null, best = Infinity;
+  for (const m of G.units) {
+    if (!m.isMinion || !canDamage(h, m)) continue;
+    const d = dist(h, m);
+    if (d > C.farmRange) continue;
+    const cov = structureCovering(h.team, m.x, m.y, 0, true);
+    if (cov && !towerTanked(cov, h.team)) continue;
+    const score = m.hp + d * 0.3;
+    if (score < best) { best = score; tgt = m; }
+  }
+  if (tgt) {
+    if (h.cd.E <= 0) {
+      const n = G.units.filter(m => m.isMinion && canDamage(h, m) && dist(h, m) <= A.E.radius + m.r).length;
+      if (n >= C.eMinMinions) castE(h);
+    }
+    const playerNear = isActive(p) && dist(h, p) < 900;
+    if (h.cd.Q <= 0 && !playerNear && tgt.hp <= A.Q.dmg && tgt.hp > h.dmg) castQ(h, tgt.x, tgt.y);
+    if (!h.dash) engage(h, tgt, dt);
+    return;
+  }
+  const f = aiFrontPoint(h);
+  steerTo(h, f.x, f.y, dt, 40);
+  // nothing to hit while walking? poke whatever is in range
+  const t = nearestEnemy(h, h.range, v => !v.isStructure);
+  if (t && h.atkT <= 0 && !(t.kind === 'hero' && structureCovering(h.team, t.x, t.y, 0, true))) performAttack(h, t);
+}
+function updateAI(h, dt) {
+  const C = CONFIG.ai, p = G.player, base = CONFIG.bases[h.team];
+  const hpf = h.hp / h.maxHp;
+  h.thinkT = (h.thinkT || 0) - dt;
+  if (h.thinkT <= 0) {
+    h.thinkT = C.think;
+    if (h.state === 'retreat') { if (dist(h, base) < CONFIG.hero.fountainRange * 0.7) h.state = 'heal'; }
+    else if (h.state === 'heal') { if (hpf >= C.healedHp) { h.state = 'lane'; h.lane = aiChooseLane(h); h.laneT = C.laneRethink; } }
+    else if (hpf < C.retreatHp) h.state = 'retreat';
+    else if (aiWantsFight(h, p)) h.state = 'fight';
+    else if (aiPushTarget(h)) h.state = 'push';
+    else h.state = 'lane';
+    if (!h.lane) { h.lane = aiChooseLane(h); h.laneT = C.laneRethink; }
+    h.laneT -= C.think;
+    if (h.laneT <= 0 && h.state === 'lane') { h.laneT = C.laneRethink; h.lane = aiChooseLane(h); }
+  }
+  // a hostile structure is shooting me: back off (unless finishing a low player or going home anyway)
+  const shotBy = G.units.find(s => s.isStructure && s.alive && s.team !== h.team && s.target === h);
+  const finishing = h.state === 'fight' && isActive(p) && p.hp < p.maxHp * C.diveHp && hpf > 0.4;
+  if (shotBy && !finishing && h.state !== 'retreat' && h.state !== 'heal') {
+    const pts = lanePointsFor(h.team, h.lane || 'mid');
+    const back = pointAlong(pts, Math.max(0, laneProject(pts, h.x, h.y).s - 250));
+    steerTo(h, back.x, back.y, dt, 10);
+    return;
+  }
+  switch (h.state) {
+    case 'retreat':
+      if (isActive(p) && dist(h, p) < 450) { castW(h, base.x, base.y); if (dist(h, p) < CONFIG.abilities.E.radius) castE(h); }
+      if (!h.dash) steerTo(h, base.x, base.y, dt, 80);
+      break;
+    case 'heal': {
+      steerTo(h, base.x + (h.team ? -1 : 1) * 110, base.y + (h.team ? 1 : -1) * 110, dt, 20);
+      const t = nearestEnemy(h, h.range);
+      if (t && h.atkT <= 0) performAttack(h, t);
+      break;
+    }
+    case 'fight': aiFight(h, p, dt); break;
+    case 'push': {
+      const t = aiPushTarget(h);
+      if (t) engage(h, t, dt); else aiLane(h, dt);
+      break;
+    }
+    default: aiLane(h, dt);
+  }
 }
 
 function updateProjectiles(dt) {
@@ -506,6 +730,21 @@ function updateProjectiles(dt) {
       const dx = t.x - p.x, dy = t.y - p.y, d = Math.hypot(dx, dy), step = p.speed * dt;
       if (d <= step + t.r * 0.5) { p.done = true; dealDamage(p.src, t, p.dmg, 'basic'); continue; }
       p.x += (dx / d) * step; p.y += (dy / d) * step;
+    } else if (p.kind === 'q') {
+      const step = Math.min(p.left, Math.hypot(p.vx, p.vy) * dt);
+      const sp = Math.hypot(p.vx, p.vy), ox = p.x, oy = p.y;
+      const nx = ox + (p.vx / sp) * step, ny = oy + (p.vy / sp) * step;
+      let hit = null, hd = Infinity;
+      for (const u of G.units) {
+        if (u.isStructure || !canDamage(p.src, u)) continue;
+        if (segDist(u.x, u.y, ox, oy, nx, ny) < u.r + p.r) { const d = Math.hypot(u.x - ox, u.y - oy); if (d < hd) { hd = d; hit = u; } }
+      }
+      p.x = nx; p.y = ny; p.left -= step;
+      if (hit) {
+        p.done = true;
+        dealDamage(p.src, hit, p.dmg, 'Q');
+        abilityFx('Q', hit.x, hit.y, p.team);
+      } else if (blockedAt(nx, ny) || p.left <= 0) { p.done = true; G.effects.push({ type: 'fizzle', x: nx, y: ny, team: p.team, t: 0, dur: 0.25 }); }
     }
   }
   G.projectiles = G.projectiles.filter(p => !p.done);
@@ -522,7 +761,7 @@ function update(dt) {
     if (!u.alive) continue;
     if (u.kind === 'hero') {
       if (!updateHeroCommon(u, dt)) continue;
-      if (u.isPlayer) updatePlayer(u, dt); else updateEnemyHero(u, dt);
+      if (u.isPlayer) updatePlayer(u, dt); else updateAI(u, dt);
     } else if (u.isMinion) updateMinion(u, dt);
     else updateStructure(u, dt);
     if (G.state !== 'play') return;
@@ -625,9 +864,18 @@ function drawWorld() {
   const order = { base: 0, tower: 1, melee: 2, ranged: 2, hero: 3 };
   const vis = G.units.filter(u => onScreen(u) && !(u.kind === 'hero' && u.dead)).sort((a, b) => order[a.kind] - order[b.kind]);
   for (const u of vis) drawUnit(u);
-  for (const p of G.projectiles) { ctx.fillStyle = COLORS.team[p.team]; ctx.beginPath(); ctx.arc(p.x, p.y, p.style === 'tower' || p.style === 'base' ? 8 : 5, 0, TAU); ctx.fill(); }
+  for (const p of G.projectiles) {
+    ctx.fillStyle = COLORS.team[p.team];
+    if (p.kind === 'q') { ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, TAU); ctx.fill(); ctx.strokeStyle = COLORS.ink; ctx.lineWidth = 3; ctx.stroke(); }
+    else { ctx.beginPath(); ctx.arc(p.x, p.y, p.style === 'tower' || p.style === 'base' ? 8 : 5, 0, TAU); ctx.fill(); }
+  }
   for (const e of G.effects) {
-    if (e.type === 'slash') { ctx.strokeStyle = COLORS.ink; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(e.x, e.y, 6 + e.t * 60, 0, TAU); ctx.stroke(); }
+    const k = e.t / e.dur;
+    ctx.strokeStyle = COLORS.ink; ctx.fillStyle = COLORS.team[e.team];
+    if (e.type === 'slash') { ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(e.x, e.y, 6 + e.t * 60, 0, TAU); ctx.stroke(); }
+    else if (e.type === 'qhit' || e.type === 'fizzle') { ctx.lineWidth = 4; ctx.beginPath(); ctx.arc(e.x, e.y, 10 + k * 50, 0, TAU); ctx.stroke(); }
+    else if (e.type === 'streak') { ctx.globalAlpha = 1 - k; ctx.strokeStyle = COLORS.team[e.team]; ctx.lineWidth = 18; ctx.beginPath(); ctx.moveTo(e.x, e.y); ctx.lineTo(e.x2, e.y2); ctx.stroke(); ctx.globalAlpha = 1; }
+    else if (e.type === 'ering') { ctx.lineWidth = 8 * (1 - k) + 2; ctx.beginPath(); ctx.arc(e.x, e.y, e.r * (0.4 + 0.6 * k), 0, TAU); ctx.stroke(); }
   }
   for (const u of vis) if (u.alive) {
     const w = u.kind === 'base' ? 120 : u.kind === 'tower' ? 70 : u.kind === 'hero' ? 56 : 26;
@@ -639,7 +887,9 @@ function drawDebugHud() {
   ctx.fillStyle = COLORS.ink; ctx.font = '14px monospace'; ctx.textBaseline = 'top';
   const base = t => { const u = G.units.find(v => v.kind === 'base' && v.team === t); return Math.round(100 * u.hp / u.maxHp); };
   ctx.fillText(`TIME ${fmtTime(G.time)}  K ${G.stats.kills} / D ${G.stats.deaths}  ALLY BASE ${base(0)}%  ENEMY BASE ${base(1)}%  ${G.fast ? '3X' : ''}`, 12, 12);
-  if (G.player.dead) ctx.fillText(`RESPAWN IN ${G.player.respawnT.toFixed(1)}s`, 12, 32);
+  const cd = G.player.cd;
+  ctx.fillText(`Q ${Math.max(0, cd.Q).toFixed(1)}  W ${Math.max(0, cd.W).toFixed(1)}  E ${Math.max(0, cd.E).toFixed(1)}   AI: ${G.enemyHero.state} ${G.enemyHero.lane || ''}`, 12, 32);
+  if (G.player.dead) ctx.fillText(`RESPAWN IN ${G.player.respawnT.toFixed(1)}s`, 12, 52);
   if (G.state === 'end') {
     ctx.fillStyle = 'rgba(242,238,227,0.8)'; ctx.fillRect(0, 0, view.w, view.h);
     ctx.fillStyle = COLORS.ink; ctx.font = 'bold 80px Impact, sans-serif'; ctx.textAlign = 'center';
@@ -694,6 +944,12 @@ window.addEventListener('keydown', e => {
     if (k === 'F1') { const b = G.units.find(u => u.kind === 'base' && u.team === 1); b.hp = b.maxHp * 0.1; G.debugUnshield = true; }
     if (k === 'F2' && !G.player.dead) killUnit(G.player, null);
     if (k === 'F3') G.fast = !G.fast;
+    const p = G.player, kl = k.toLowerCase();
+    if (!e.repeat && !p.dead) {
+      if (kl === 'q') castQ(p, G.mouse.x, G.mouse.y);
+      if (kl === 'w') castW(p, G.mouse.x, G.mouse.y);
+      if (kl === 'e') castE(p);
+    }
   }
   if ((k === 'r' || k === 'R') && G.state === 'end') newMatch();
 });

@@ -2,7 +2,8 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>INK ARENA</title>
+<title>Ink Arena</title>
+<meta name="claude:search" content="A small single-player MOBA in the browser: guide a hooded lantern-bearer down three lanes at night, push towers with your minions and break the enemy keep before five minutes run out. Dark fairy-tale look with dynamic lantern lighting, glowing eyes and synthesised sound. Each match ends by printing a poster of the battle.">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
   /* Fonts embedded so the game works offline: Instrument Serif (OFL), Geist + Geist Mono (OFL) */
@@ -2491,13 +2492,18 @@ function matchPosterData() {
     structures: G.units.filter(u => u.isStructure), ink: inkLayer, serial: 1 + Math.floor(Math.random() * 9999), diff: difficulty, seed: Date.now() & 0xffff,
   };
 }
+// inside a Claude artifact, files are saved through the platform's downloads capability
+let DL;
+try { if (window.claude && typeof window.claude.use === 'function') window.claude.use('downloads').then(d => { DL = d; }, () => { DL = null; }); } catch (e) {}
 function savePoster() {
   if (!G.poster) return;
+  const name = `ink-arena-${G.result}-${fmtTime(G.endTime).replace(':', '')}.png`;
   G.poster.canvas.toBlob(blob => {
     if (!blob) return;
+    if (DL) { DL.save({ filename: name, data: blob }).catch(() => {}); return; }
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = `ink-arena-${G.result}-${fmtTime(G.endTime).replace(':', '')}.png`;
+    a.download = name;
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 2000);
   }, 'image/png');
@@ -2526,7 +2532,7 @@ function drawPosterEnd(dt) {
       ctx.fillText(win ? 'The night is won' : 'The ink prevails', bx, by - 50); ctx.restore();
       text(ctx, 'YOUR MATCH, PAINTED AS A POSTER', bx, by - 22, 10, COLORS.textSoft, 'left', 'alphabetic', 500);
     }
-    button(bx, by, 260, 48, 'SAVE POSTER', savePoster, { size: 11.5 });
+    if (DL !== null) button(bx, by, 260, 48, 'SAVE POSTER', savePoster, { size: 11.5 });
     button(bx, by + 62, 260, 48, 'PLAY AGAIN', () => newMatch(), { primary: true, size: 11.5 });
   } else text(ctx, 'PAINTING YOUR POSTER', px + pw / 2, Math.min(view.h - 16, py + ph + 26), 10, COLORS.text, 'center', 'alphabetic', 500);
 }

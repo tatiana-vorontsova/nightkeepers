@@ -883,21 +883,6 @@ function drawWorld() {
   }
   ctx.restore();
 }
-function drawDebugHud() {
-  ctx.fillStyle = COLORS.ink; ctx.font = '14px monospace'; ctx.textBaseline = 'top';
-  const base = t => { const u = G.units.find(v => v.kind === 'base' && v.team === t); return Math.round(100 * u.hp / u.maxHp); };
-  ctx.fillText(`TIME ${fmtTime(G.time)}  K ${G.stats.kills} / D ${G.stats.deaths}  ALLY BASE ${base(0)}%  ENEMY BASE ${base(1)}%  ${G.fast ? '3X' : ''}`, 12, 12);
-  const cd = G.player.cd;
-  ctx.fillText(`Q ${Math.max(0, cd.Q).toFixed(1)}  W ${Math.max(0, cd.W).toFixed(1)}  E ${Math.max(0, cd.E).toFixed(1)}   AI: ${G.enemyHero.state} ${G.enemyHero.lane || ''}`, 12, 32);
-  if (G.player.dead) ctx.fillText(`RESPAWN IN ${G.player.respawnT.toFixed(1)}s`, 12, 52);
-  if (G.state === 'end') {
-    ctx.fillStyle = 'rgba(242,238,227,0.8)'; ctx.fillRect(0, 0, view.w, view.h);
-    ctx.fillStyle = COLORS.ink; ctx.font = 'bold 80px Impact, sans-serif'; ctx.textAlign = 'center';
-    ctx.fillText(G.result.toUpperCase(), view.w / 2, view.h / 2 - 60);
-    ctx.font = '18px monospace'; ctx.fillText('PRESS R TO RESTART', view.w / 2, view.h / 2 + 40);
-    ctx.textAlign = 'left';
-  }
-}
 function updateCamera(dt) {
   const p = G.player;
   const tx = clamp(p.x - view.w / 2, 0, Math.max(0, CONFIG.map.w - view.w));
@@ -906,12 +891,131 @@ function updateCamera(dt) {
   G.cam.x += (tx - G.cam.x) * k; G.cam.y += (ty - G.cam.y) * k;
   G.mouse.x = G.mouse.sx + G.cam.x; G.mouse.y = G.mouse.sy + G.cam.y;
 }
+/* ---------- HUD / MENU ---------- */
+const FONT_BIG = 'Impact, "Arial Narrow", sans-serif';
+const FONT_MONO = '"Courier New", ui-monospace, Menlo, monospace';
+const UI = { buttons: [], minimap: { x: 0, y: 0, s: 200 }, miniCanvas: null };
+function bigText(str, x, y, size, color, align = 'left', baseline = 'alphabetic') {
+  ctx.font = `${size}px ${FONT_BIG}`; ctx.fillStyle = color; ctx.textAlign = align; ctx.textBaseline = baseline; ctx.fillText(str, x, y);
+}
+function monoText(str, x, y, size, color, align = 'left', baseline = 'alphabetic') {
+  ctx.font = `bold ${size}px ${FONT_MONO}`; ctx.fillStyle = color; ctx.textAlign = align; ctx.textBaseline = baseline; ctx.fillText(str, x, y);
+}
+function button(x, y, w, h, label, action, size = 30) {
+  const m = G.mouse, hover = m.sx >= x && m.sx <= x + w && m.sy >= y && m.sy <= y + h;
+  ctx.fillStyle = hover ? COLORS.ink : COLORS.paper; ctx.fillRect(x, y, w, h);
+  ctx.strokeStyle = COLORS.ink; ctx.lineWidth = 5; ctx.strokeRect(x, y, w, h);
+  bigText(label, x + w / 2, y + h / 2 + 2, size, hover ? COLORS.paper : COLORS.ink, 'center', 'middle');
+  UI.buttons.push({ x, y, w, h, action });
+}
+function inkBar(x, y, w, h, frac, color) {
+  ctx.fillStyle = COLORS.ink; ctx.fillRect(x - 3, y - 3, w + 6, h + 6);
+  ctx.fillStyle = COLORS.paper; ctx.fillRect(x, y, w, h);
+  ctx.fillStyle = color; ctx.fillRect(x, y, w * clamp(frac, 0, 1), h);
+}
+const baseOf = team => G.units.find(v => v.kind === 'base' && v.team === team);
+function buildMinimap() {
+  const s = UI.minimap.s;
+  UI.miniCanvas = document.createElement('canvas'); UI.miniCanvas.width = s * 2; UI.miniCanvas.height = s * 2;
+  UI.miniCanvas.getContext('2d').drawImage(mapCanvas, 0, 0, s * 2, s * 2);
+}
+function drawMinimap() {
+  const s = UI.minimap.s, x = view.w - s - 18, y = view.h - s - 18;
+  UI.minimap.x = x; UI.minimap.y = y;
+  const k = s / CONFIG.map.w;
+  ctx.fillStyle = COLORS.ink; ctx.fillRect(x - 6, y - 6, s + 12, s + 12);
+  ctx.drawImage(UI.miniCanvas, x, y, s, s);
+  for (const u of G.units) {
+    if (!isActive(u) && !(u.isStructure)) continue;
+    const px = x + u.x * k, py = y + u.y * k;
+    ctx.fillStyle = u.alive ? COLORS.team[u.team] : COLORS.ink;
+    if (u.kind === 'base') { ctx.fillRect(px - 7, py - 7, 14, 14); ctx.strokeStyle = COLORS.ink; ctx.lineWidth = 2; ctx.strokeRect(px - 7, py - 7, 14, 14); }
+    else if (u.kind === 'tower') { if (u.alive) { ctx.fillRect(px - 4, py - 4, 8, 8); ctx.strokeStyle = COLORS.ink; ctx.lineWidth = 1.5; ctx.strokeRect(px - 4, py - 4, 8, 8); } else { monoText('×', px, py, 12, COLORS.ink, 'center', 'middle'); } }
+    else if (u.kind === 'hero') { ctx.beginPath(); ctx.arc(px, py, 6, 0, TAU); ctx.fill(); ctx.strokeStyle = COLORS.ink; ctx.lineWidth = 2; ctx.stroke(); }
+    else ctx.fillRect(px - 1.5, py - 1.5, 3, 3);
+  }
+  ctx.strokeStyle = COLORS.ink; ctx.lineWidth = 2;
+  ctx.strokeRect(x + G.cam.x * k, y + G.cam.y * k, view.w * k, view.h * k);
+  monoText('MAP', x, y - 12, 11, COLORS.ink);
+}
+function drawAbilityBox(x, y, size, key, label, cd, maxCd, disabled) {
+  ctx.fillStyle = COLORS.paper; ctx.fillRect(x, y, size, size);
+  bigText(key, x + size / 2, y + size / 2 + 3, size * 0.62, COLORS.team[0], 'center', 'middle');
+  if (cd > 0 || disabled) {
+    const f = disabled ? 1 : clamp(cd / maxCd, 0, 1);
+    ctx.globalAlpha = 0.82; ctx.fillStyle = COLORS.ink; ctx.fillRect(x, y + size * (1 - f), size, size * f); ctx.globalAlpha = 1;
+    if (cd > 0) bigText(cd.toFixed(cd < 1 ? 1 : 0), x + size / 2, y + size / 2 + 3, size * 0.48, COLORS.paper, 'center', 'middle');
+  }
+  ctx.strokeStyle = COLORS.ink; ctx.lineWidth = 5; ctx.strokeRect(x, y, size, size);
+  monoText(label, x + size / 2, y + size + 16, 11, COLORS.ink, 'center');
+}
+function drawHud() {
+  const p = G.player, W = view.w;
+  // top bar
+  ctx.fillStyle = COLORS.ink; ctx.fillRect(0, 0, W, 58);
+  const bw = Math.min(260, W * 0.22);
+  const ab = baseOf(0), eb = baseOf(1);
+  monoText('ALLY BASE ' + Math.ceil(100 * ab.hp / ab.maxHp) + '%', 18, 20, 12, COLORS.paper);
+  inkBar(18, 28, bw, 14, ab.hp / ab.maxHp, COLORS.team[0]);
+  monoText((isShielded(eb) ? '[SHIELDED] ' : '') + 'ENEMY BASE ' + Math.ceil(100 * eb.hp / eb.maxHp) + '%', W - 18, 20, 12, COLORS.paper, 'right');
+  inkBar(W - 18 - bw, 28, bw, 14, eb.hp / eb.maxHp, COLORS.team[1]);
+  const remain = CONFIG.match.duration - G.time;
+  ctx.fillStyle = COLORS.paper; ctx.fillRect(W / 2 - 70, 0, 140, 70);
+  ctx.strokeStyle = COLORS.ink; ctx.lineWidth = 5; ctx.strokeRect(W / 2 - 70, 0, 140, 70);
+  bigText(fmtTime(remain), W / 2, 50, 48, remain < 30 ? COLORS.team[1] : COLORS.ink, 'center');
+  monoText(`K ${G.stats.kills}`, W / 2 - 90, 36, 18, COLORS.team[0], 'right');
+  monoText(`D ${G.stats.deaths}`, W / 2 + 90, 36, 18, COLORS.paper, 'left');
+  if (G.fast) { ctx.fillStyle = COLORS.team[1]; ctx.fillRect(W / 2 - 40, 74, 80, 22); monoText('3X SPEED', W / 2, 90, 12, COLORS.paper, 'center'); }
+  // bottom center: hp + abilities
+  const A = CONFIG.abilities, size = 62, gap = 14, total = size * 3 + gap * 2;
+  const x0 = W / 2 - total / 2, y0 = view.h - size - 40;
+  inkBar(x0, y0 - 30, total, 14, p.hp / p.maxHp, COLORS.team[0]);
+  monoText(`${Math.ceil(p.hp)} / ${p.maxHp}`, x0 + total, y0 - 36, 11, COLORS.ink, 'right');
+  monoText('HERO', x0, y0 - 36, 11, COLORS.ink);
+  drawAbilityBox(x0, y0, size, 'Q', 'SKILLSHOT', p.cd.Q, A.Q.cd, p.dead);
+  drawAbilityBox(x0 + size + gap, y0, size, 'W', 'DASH', p.cd.W, A.W.cd, p.dead);
+  drawAbilityBox(x0 + (size + gap) * 2, y0, size, 'E', 'BURST', p.cd.E, A.E.cd, p.dead);
+  drawMinimap();
+  monoText('RMB MOVE / ATTACK   Q W E ABILITIES   F1 F2 F3 DEBUG', 18, view.h - 18, 11, COLORS.ink);
+  if (p.dead) {
+    ctx.fillStyle = COLORS.ink; ctx.fillRect(0, view.h / 2 - 60, W, 120);
+    bigText('YOU DIED — RESPAWN IN ' + Math.ceil(p.respawnT), W / 2, view.h / 2 + 22, 64, COLORS.paper, 'center');
+  }
+}
+function drawMenuBackground() {
+  // faded overview of the arena (phase 5 replaces with a generated poster)
+  const s = Math.max(view.w, view.h) * 1.1;
+  ctx.globalAlpha = 0.25; ctx.drawImage(mapCanvas, (view.w - s) / 2, (view.h - s) / 2, s, s); ctx.globalAlpha = 1;
+}
+function drawMenu() {
+  drawMenuBackground();
+  const W = view.w, H = view.h, cx = W / 2;
+  const titleSize = Math.min(W / 3.6, H / 4.2);
+  bigText('INK', cx, H * 0.3, titleSize, COLORS.team[0], 'center');
+  bigText('ARENA', cx, H * 0.3 + titleSize * 0.9, titleSize, COLORS.ink, 'center');
+  ctx.fillStyle = COLORS.ink; ctx.fillRect(cx - 230, H * 0.3 + titleSize * 0.9 + 22, 460, 8);
+  monoText('THREE LANES · TWO INKS · FIVE MINUTES', cx, H * 0.3 + titleSize * 0.9 + 52, 13, COLORS.ink, 'center');
+  button(cx - 120, H * 0.3 + titleSize * 0.9 + 76, 240, 70, 'PLAY', () => newMatch(), 44);
+  const lines = ['RIGHT CLICK  MOVE / ATTACK', 'Q  SKILLSHOT TOWARD CURSOR', 'W  DASH TOWARD CURSOR', 'E  BURST AROUND YOU', 'DESTROY BOTH TOWERS OF A LANE TO UNSHIELD THE BASE'];
+  lines.forEach((l, i) => monoText(l, cx, H * 0.3 + titleSize * 0.9 + 180 + i * 18, 12, COLORS.ink, 'center'));
+}
+function drawEnd() {
+  ctx.globalAlpha = 0.85; ctx.fillStyle = COLORS.paper; ctx.fillRect(0, 0, view.w, view.h); ctx.globalAlpha = 1;
+  const W = view.w, H = view.h, win = G.result === 'victory';
+  bigText(win ? 'VICTORY' : 'DEFEAT', W / 2, H * 0.45, Math.min(W / 4.5, 220), COLORS.team[win ? 0 : 1], 'center');
+  monoText(`TIME ${fmtTime(G.endTime)}   K/D ${G.stats.kills}/${G.stats.deaths}   TOWERS ${G.stats.towersDestroyed[0]}`, W / 2, H * 0.45 + 40, 16, COLORS.ink, 'center');
+  button(W / 2 - 250, H * 0.45 + 70, 240, 64, 'RESTART', () => newMatch(), 36);
+  button(W / 2 + 10, H * 0.45 + 70, 240, 64, 'MENU', () => { G.state = 'menu'; }, 36);
+}
 function render(dt) {
   ctx.setTransform(view.dpr, 0, 0, view.dpr, 0, 0);
   ctx.fillStyle = COLORS.paper; ctx.fillRect(0, 0, view.w, view.h);
+  UI.buttons = [];
+  if (G.state === 'menu') { drawMenu(); return; }
   updateCamera(dt);
   drawWorld();
-  drawDebugHud();
+  drawHud();
+  if (G.state === 'end') drawEnd();
 }
 
 /* =====================================================================
@@ -921,14 +1025,21 @@ canvas.addEventListener('contextmenu', e => e.preventDefault());
 canvas.addEventListener('mousemove', e => { G.mouse.sx = e.clientX; G.mouse.sy = e.clientY; G.mouse.x = e.clientX + G.cam.x; G.mouse.y = e.clientY + G.cam.y; });
 canvas.addEventListener('mousedown', e => {
   G.mouse.sx = e.clientX; G.mouse.sy = e.clientY;
+  for (const b of UI.buttons) if (e.button === 0 && e.clientX >= b.x && e.clientX <= b.x + b.w && e.clientY >= b.y && e.clientY <= b.y + b.h) { b.action(); return; }
   if (G.state !== 'play') return;
+  const mm = UI.minimap;
+  if (e.clientX >= mm.x && e.clientX <= mm.x + mm.s && e.clientY >= mm.y && e.clientY <= mm.y + mm.s) {
+    const k = CONFIG.map.w / mm.s;
+    commandAt((e.clientX - mm.x) * k, (e.clientY - mm.y) * k, true);
+    return;
+  }
   if (e.button === 2 || e.button === 0) commandAt(e.clientX + G.cam.x, e.clientY + G.cam.y);
 });
-function commandAt(x, y) {
+function commandAt(x, y, moveOnly) {
   const p = G.player;
   if (p.dead) return;
   let best = null, bd = Infinity;
-  for (const u of G.units) {
+  if (!moveOnly) for (const u of G.units) {
     if (!isActive(u) || u.team === p.team) continue;
     const d = Math.hypot(u.x - x, u.y - y);
     if (d < u.r + CONFIG.hero.clickPad && d < bd) { bd = d; best = u; }
@@ -952,6 +1063,7 @@ window.addEventListener('keydown', e => {
     }
   }
   if ((k === 'r' || k === 'R') && G.state === 'end') newMatch();
+  if ((k === 'Enter' || k === ' ') && G.state === 'menu') newMatch();
 });
 
 /* =====================================================================
@@ -971,7 +1083,9 @@ function frame(now) {
 resize();
 buildNav();
 buildMapCanvas();
+buildMinimap();
 newMatch();
+G.state = 'menu';
 requestAnimationFrame(frame);
 </script>
 </body>

@@ -2324,6 +2324,35 @@ function drawEnemyArrow(t) {
   ctx.save(); ctx.beginPath(); ctx.arc(ax, ay, 19, 0, TAU); ctx.clip(); drawCharacter(ctx, 'hero', 1, ax, ay + 9, 9, { t, id: 2, face: a }); ctx.restore();
   ctx.font = mono(10, 500); ctx.fillStyle = COLORS.text; ctx.textAlign = 'center'; ctx.fillText(Math.round(d / 10) + 'm', ax, ay + 36);
 }
+/* ---------- QR to the public build (menu corner), precomputed: version 4-M ---------- */
+const QR_URL = 'tatiana-vorontsova.github.io/ink-arena';
+const QR_ROWS = '1fd0db27f 105f95f41 17491945d 17555355d 17434995d 104cc7941 1fd55557f 1749300 16eb5e84b 1c8313a6d ef7583b9 1f90e50eb 16d2263b8 15251c126 67378474 16a6d3ffc 3f2a7adc 1fae69f5b 6e68576 df3793 14ffe758c 191c6c241 f5d47f3 b08960a9 177aa95f3 126e51a 1fd6c3750 105fa3b1c 17428b3f4 17550762f 17570a568 104f3a3b9 1fd33ca14'.split(' ');
+let qrCanvas = null, qrCanvasM = 0;
+function qrSprite(m) {
+  if (qrCanvas && qrCanvasM === m) return qrCanvas;
+  const n = QR_ROWS.length, q = 3, size = (n + q * 2) * m;
+  const c = makeCanvas(size, size), x = c.getContext('2d');
+  x.fillStyle = '#F4ECDD'; x.fillRect(0, 0, size, size);
+  x.fillStyle = '#0B0C16';
+  QR_ROWS.forEach((h, r) => {
+    const bits = BigInt('0x' + h).toString(2).padStart(n, '0');
+    for (let col = 0; col < n; col++) if (bits[col] === '1') x.fillRect((col + q) * m, (r + q) * m, m, m);
+  });
+  qrCanvas = c; qrCanvasM = m; return c;
+}
+function drawMenuQR(W, H) {
+  if (W < 820 || H < 520) return;
+  const m = clamp(Math.floor(H / 150), 3, 7), img = qrSprite(m), sz = img.width;
+  ctx.save(); ctx.font = mono(9.5, 500);
+  const pad = 14, cw = Math.max(sz + pad * 2, ctx.measureText(QR_URL).width + 28), ch = sz + pad * 2 + 44, x = W - cw - 28, y = 28, qx = x + (cw - sz) / 2;
+  ctx.fillStyle = 'rgba(10,11,22,0.72)'; ctx.strokeStyle = COLORS.line; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.roundRect(x + 0.5, y + 0.5, cw, ch, 14); ctx.fill(); ctx.stroke();
+  ctx.save(); ctx.beginPath(); ctx.roundRect(qx, y + pad, sz, sz, 6); ctx.clip(); ctx.imageSmoothingEnabled = false; ctx.drawImage(img, qx, y + pad); ctx.restore();
+  ctx.font = serif(17, true); ctx.fillStyle = COLORS.gold; ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
+  ctx.fillText('Play it yourself', x + cw / 2, y + pad + sz + 22);
+  ctx.font = mono(9.5, 500); ctx.fillStyle = COLORS.textSoft; ctx.fillText(QR_URL, x + cw / 2, y + pad + sz + 38);
+  ctx.restore();
+}
 function drawMenu(dt) {
   const W = view.w, H = view.h, cx = W / 2, t = performance.now() / 1000;
   const vw = Math.min(CONFIG.map.w, W * 0.85), vh = vw * H / W;
@@ -2366,6 +2395,7 @@ function drawMenu(dt) {
   text(ctx, 'Break both towers of one lane to open the Ink Keep. Destroy it before the night ends.', cx, by + 136 + lines.length * 22 + 14, 12.5, COLORS.text, 'center', 'alphabetic', 400);
   ctx.font = serif(16, true); ctx.fillStyle = COLORS.textSoft; ctx.textAlign = 'center'; ctx.fillText(CONFIG.poster.date.replace(' ', ' · ').toLowerCase().replace('tallinn', 'Tallinn'), cx, H - 22);
   drawVignette();
+  drawMenuQR(W, H);   // after the vignette, so the corner stays bright enough to scan
 }
 function drawEnd(dt) { if (G.poster) drawPosterEnd(dt); }
 function render(dt) {

@@ -2215,6 +2215,155 @@ HOOKS.onAbility.push((type, x, y, team, extra) => {
   else if (type === 'W') { wave(extra.sx, extra.sy, 70, 0.3, team, 0.6); wave(x, y, 90, 0.35, team, 0.8); }
 });
 
+/* ---------- SPEECH: short lines for Lumen and Umbra, typed into bubbles with a murmured voice ---------- */
+// Lumen: a gentle, stubborn keeper, a little wry. Umbra: theatrical, cold, mocking — calls Lumen "little candle".
+const LINES = {
+  0: {
+    start: ['Stay close to the light.', 'One more night. We can hold it.', 'Lanterns lit. Let\'s go.'],
+    meet: ['There you are, Umbra.', 'Your mask doesn\'t scare me.', 'Not one step further, Umbra.'],
+    q: ['Fly true.', 'Pierce the dark!', 'For the light!'],
+    qhit: ['Got you, Umbra!', 'Right in the mask.', 'Felt that, didn\'t you?'],
+    e: ['Shine!', 'Back, shadows!', 'Burn bright!'],
+    w: ['Over here!', 'Too slow.', 'Blink of light!'],
+    recall: ['Home, to rekindle.', 'Back to the sanctuary.'],
+    low: ['My flame flickers…', 'I need the sanctuary.', 'Can\'t go out. Not yet.'],
+    death: ['The light… returns…', 'Keep the lanterns lit…'],
+    respawn: ['I\'m back. The night isn\'t over.', 'Rekindled.', 'Still burning.'],
+    kill: ['Rest in the dark, Umbra.', 'Even night must end.', 'Back to your inkwell.'],
+    theirTower: ['One spire down!', 'The ink recedes!', 'Crack it open!'],
+    ourTower: ['No — our spire!', 'We\'re losing light…'],
+    unlock: ['The keep is open. Now!'],
+    idle: ['Hear that? The forest is listening.', 'Quiet night. Too quiet.', 'Fireflies… a good omen.'],
+    dawn: ['Thirty breaths to dawn!', 'Hold on — dawn is close.'],
+  },
+  1: {
+    meet: ['Another little candle. How sweet.', 'The night is mine, keeper.', 'Ah. The lantern brat.'],
+    q: ['Drown.', 'Taste the ink.', 'Sink.'],
+    qhit: ['Stained forever.', 'Ink never washes off.'],
+    e: ['Kneel!', 'Into the dark!', 'Darkness, rise!'],
+    w: ['Boo.', 'Here I am.'],
+    retreat: ['This isn\'t over…', 'I\'ll return with the tide.', 'Tch. Later, candle.'],
+    kill: ['Lights out, little candle.', 'Snuffed.', 'Shhh. Sleep now.'],
+    death: ['I… will seep… back…', 'Not… the end…', 'Ink… always returns…'],
+    respawn: ['I am the tide. I return.', 'Miss me?', 'Again, candle?'],
+    theirTower: ['Your light crumbles.', 'One less candle-tower.', 'Delicious.'],
+    ourTower: ['You\'ll pay for that.', 'My spire! Insolent wick!'],
+    taunt: ['Flicker, flicker…', 'So fragile.', 'Almost out, aren\'t you?'],
+    keep: ['Get away from my keep!', 'NO. Not my keep!'],
+    dawn: ['Dawn won\'t save you.', 'Running out the clock? Cute.'],
+  },
+};
+const SAY = { match: 0, last: {}, mem: {} };
+const heroOf = team => team ? G.enemyHero : G.player;
+function heroVisible(h) { const c = G.cam; return h.x > c.x - 40 && h.x < c.x + view.w + 40 && h.y > c.y - 40 && h.y < c.y + view.h + 80; }
+// prio: 0 chatter (needs a quiet gap), 1 reaction, 2 must-say (deaths, kills)
+function say(team, key, prio = 1, chance = 1) {
+  if (G.state !== 'play' || Math.random() > chance) return false;
+  const h = heroOf(team), pool = LINES[team][key];
+  if (!h || !pool) return false;
+  if (team === 1 && !heroVisible(h)) return false;
+  const cur = h._say, now = G.time;
+  if (cur && cur.t < cur.dur - 0.3 && cur.prio >= prio && prio < 2) return false;
+  if (prio === 0 && now - (SAY.last[team] ?? -99) < 9) return false;
+  if (prio === 1 && now - (SAY.last[team] ?? -99) < 2.5) return false;
+  const k = team + key, prev = SAY.mem[k];
+  let i = Math.floor(Math.random() * pool.length);
+  if (pool.length > 1 && i === prev) i = (i + 1) % pool.length;
+  SAY.mem[k] = i; SAY.last[team] = now;
+  const text = pool[i];
+  h._say = { text, t: 0, dur: 1.6 + text.length * 0.055, prio, x: h.x, y: h.y, shown: 0, team };
+  return true;
+}
+// the other hero answers a moment later
+function reply(team, key, delay, prio = 1) { SAY.pending = { team, key, at: G.time + delay, prio }; }
+
+// cast wrappers: speech rides on top of the real abilities, which stay untouched
+const _castQ = castQ, _castW = castW, _castE = castE, _startRecall = startRecall;
+castQ = function (h, tx, ty) { const ok = _castQ(h, tx, ty); if (ok) say(h.team, 'q', 0, h.team ? 0.35 : 0.3); return ok; };
+castW = function (h, tx, ty) { const ok = _castW(h, tx, ty); if (ok) say(h.team, 'w', 0, 0.3); return ok; };
+castE = function (h) { const ok = _castE(h); if (ok) say(h.team, 'e', 1, h.team ? 0.6 : 0.5); return ok; };
+startRecall = function (h) { const was = h.recall; _startRecall(h); if (!was && h.recall && h.isPlayer) say(0, 'recall', 1, 0.8); };
+
+HOOKS.onHit.push((src, tgt, amt, kind) => {
+  if (kind === 'Q' && src === G.player && tgt === G.enemyHero) say(0, 'qhit', 1, 0.6);
+  if (kind === 'Q' && src === G.enemyHero && tgt === G.player) say(1, 'qhit', 1, 0.5);
+});
+HOOKS.onDeath.push((u, killer) => {
+  if (G.state !== 'play') return;
+  if (u === G.player) { say(0, 'death', 2); reply(1, 'kill', 0.9, 2); }
+  else if (u === G.enemyHero) { say(1, 'death', 2); reply(0, 'kill', 1.1, 2); }
+  else if (u.kind === 'tower' && u.team === 1) {
+    if (baseUnlocked(1) && !SAY.unlocked) { SAY.unlocked = true; say(0, 'unlock', 2); }
+    else say(0, 'theirTower', 1);
+    reply(1, 'ourTower', 1.3);
+  } else if (u.kind === 'tower' && u.team === 0) { say(0, 'ourTower', 1); reply(1, 'theirTower', 1.2); }
+});
+function speechTick(dt) {
+  if (SAY.match !== G.matchId) {
+    SAY.match = G.matchId; SAY.last = {}; SAY.mem = {}; SAY.pending = null; SAY.met = false; SAY.unlocked = false; SAY.dawn = false; SAY.keep = false; SAY.startSaid = false;
+    SAY.p = { dead: false, low: false, idle: 0 }; SAY.e = { dead: false, state: 'lane' };
+    if (G.player) G.player._say = null; if (G.enemyHero) G.enemyHero._say = null;
+  }
+  if (G.state !== 'play') return;
+  const p = G.player, e = G.enemyHero, t = G.time, P = SAY.p, E = SAY.e;
+  if (SAY.pending && t >= SAY.pending.at) { const q = SAY.pending; SAY.pending = null; say(q.team, q.key, q.prio); }
+  if (!SAY.startSaid && t > 1.2) { SAY.startSaid = true; say(0, 'start', 1); }
+  // first meeting on screen: Umbra mocks, Lumen answers
+  if (!SAY.met && isActive(p) && isActive(e) && dist(p, e) < 520 && heroVisible(e)) { SAY.met = true; say(1, 'meet', 2); reply(0, 'meet', 1.8, 2); }
+  // Lumen: respawn, low health, idling
+  if (P.dead && !p.dead) say(0, 'respawn', 1);
+  P.dead = p.dead;
+  if (!p.dead) {
+    const f = p.hp / p.maxHp;
+    if (!P.low && f < 0.3) { P.low = true; say(0, 'low', 1, 0.8); if (isActive(e) && dist(p, e) < 500) reply(1, 'taunt', 1.0); }
+    if (f > 0.6) P.low = false;
+    P.idle = (!p.order && !p.recall && Math.hypot(p.vx || 0, p.vy || 0) < 5) ? P.idle + dt : 0;
+    if (P.idle > 7) { P.idle = -20; say(0, 'idle', 0); }
+  }
+  // Umbra: respawn, retreat, defending the keep
+  if (E.dead && !e.dead) say(1, 'respawn', 1);
+  E.dead = e.dead;
+  if (!e.dead && e.state === 'retreat' && E.state !== 'retreat') say(1, 'retreat', 1, 0.8);
+  E.state = e.state;
+  const keep = G.units.find(u => u.kind === 'base' && u.team === 1);
+  if (!SAY.keep && keep && keep.alive && keep.hp < keep.maxHp * 0.5) { SAY.keep = true; say(1, 'keep', 2) || say(0, 'unlock', 1); }
+  // the last thirty seconds
+  if (!SAY.dawn && t > CONFIG.match.duration - 30) { SAY.dawn = true; say(0, 'dawn', 2); reply(1, 'dawn', 1.8); }
+}
+function speechVoice(team) {
+  if (!AUDIO.ctx || AUDIO.muted) return;
+  if (team === 0) tone({ type: 'triangle', f: 520 + Math.random() * 220, dur: 0.05, vol: 0.03, verb: 0.25 });
+  else tone({ type: 'sawtooth', f: 90 + Math.random() * 45, f2: 70, dur: 0.08, vol: 0.022, verb: 0.5 });
+}
+function drawSpeech(dt) {
+  for (const h of [G.player, G.enemyHero]) {
+    const b = h && h._say;
+    if (!b) continue;
+    b.t += dt;
+    if (b.t > b.dur) { h._say = null; continue; }
+    if (!h.dead) { b.x = h.x; b.y = h.y; }
+    const n = Math.min(b.text.length, Math.floor(b.t * 40));
+    if (n > b.shown) { if (Math.floor(n / 3) > Math.floor(b.shown / 3) && b.text[n - 1] !== ' ') speechVoice(b.team); b.shown = n; }
+    const a = Math.min(1, b.t * 8, (b.dur - b.t) * 3), pop = 0.85 + 0.15 * easeBack(b.t / 0.22);
+    ctx.save(); ctx.font = serif(19, true);
+    const tw = ctx.measureText(b.text).width, w = tw + 30, hh = 36;
+    let cx = clamp(b.x, G.cam.x + w / 2 + 10, G.cam.x + view.w - w / 2 - 10);
+    const bottom = b.y - 112;
+    ctx.globalAlpha = a; ctx.translate(cx, bottom); ctx.scale(pop, pop);
+    const lum = b.team === 0;
+    ctx.shadowColor = lum ? 'rgba(255,190,90,0.35)' : 'rgba(140,90,255,0.4)'; ctx.shadowBlur = 18;
+    ctx.fillStyle = lum ? 'rgba(26,21,14,0.9)' : 'rgba(17,10,32,0.92)';
+    ctx.strokeStyle = lum ? 'rgba(232,194,122,0.75)' : 'rgba(160,120,255,0.75)'; ctx.lineWidth = 1.2;
+    const tx = clamp(b.x - cx, -w / 2 + 16, w / 2 - 16);
+    ctx.beginPath(); ctx.roundRect(-w / 2, -hh, w, hh, 12); ctx.fill(); ctx.shadowBlur = 0; ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(tx - 7, -0.5); ctx.lineTo(tx, 9); ctx.lineTo(tx + 7, -0.5); ctx.closePath(); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(tx - 7, 0); ctx.lineTo(tx, 9); ctx.lineTo(tx + 7, 0); ctx.stroke();
+    ctx.fillStyle = lum ? '#FFE8C0' : '#E2D6FF'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    ctx.fillText(b.text.slice(0, n), -tw / 2, -hh / 2 + 1);
+    ctx.restore();
+  }
+}
+
 /* ---------- juice: particles, floating numbers, screen shake ---------- */
 const FX = { parts: [], nums: [], ghosts: [], dying: [], motes: [], post: [], banner: null, shake: 0, match: 0 };
 function banner(text, sub, good) { FX.banner = { text, sub, good, t: 0 }; sfx('banner', null, null, good); }
@@ -2431,6 +2580,7 @@ function drawWorld(dt) {
   const cam = G.cam, t = G.time;
   updateGfx(dt);
   updateFX(dt * GFX.ts);
+  speechTick(dt * GFX.ts);
   const sx = (Math.random() - 0.5) * FX.shake, sy = (Math.random() - 0.5) * FX.shake;
   ctx.fillStyle = COLORS.bg; ctx.fillRect(0, 0, view.w, view.h);
   ctx.save(); ctx.translate(sx, sy);
@@ -2522,6 +2672,7 @@ function drawWorld(dt) {
     const k = n.life / n.max, s = n.size * (k > 0.8 ? 1 + (k - 0.8) * 2.5 : 1);
     ctx.save(); ctx.globalAlpha = Math.min(1, k * 2.5); outlined(ctx, n.text, n.x, n.y, s, n.color, { mono: true }); ctx.restore();
   }
+  drawSpeech(dt);
   ctx.restore();
   drawVignette();
 }

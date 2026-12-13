@@ -1143,6 +1143,12 @@ function drawCharacter(c, kind, team, x, y, r, o = {}) {
   ell(c, x + W * 0.2, fy - Math.max(0, -step), W * 0.15, R * 0.13); c.fill();
   const spr = SPR.body[kind][team], cy = ground - R * 0.14 - H / 2 - bob;
   c.translate(x, cy + H / 2); c.scale((1 + sq) * flip, 1 - sq); c.translate(0, -H / 2);
+  if (o.rim && o.rim.a > 0.05 && GFX.q > 0) {   // rim light: a lit edge on the side facing the key light
+    const rs = rimSpr(kind, team, o.rim.col), a0 = c.globalAlpha;
+    c.globalCompositeOperation = 'lighter'; c.globalAlpha = a0 * o.rim.a;
+    c.drawImage(rs, -rs.lw * s / 2 + o.rim.dx * flip * R * 0.13, -rs.lh * s / 2 + o.rim.dy * R * 0.09, rs.lw * s, rs.lh * s);
+    c.globalCompositeOperation = 'source-over'; c.globalAlpha = a0;
+  }
   drawArm(c, S, R, W, H, -1, o, t, ph, mv);
   c.drawImage(spr, -spr.lw * s / 2, -spr.lh * s / 2, spr.lw * s, spr.lh * s);
   if (o.flash > 0) { const a = c.globalAlpha; c.globalAlpha = a * Math.min(1, o.flash); const f = SPR.flash[kind][team]; c.drawImage(f, -f.lw * s / 2, -f.lh * s / 2, f.lw * s, f.lh * s); c.globalAlpha = a; }
@@ -1544,7 +1550,7 @@ function bakeMapSmall() {
   for (const l of LANTERNS) blit(g, l.spr, l.x * k, l.y * k, k);
 }
 function drawProp(p, t) {
-  const sw = Math.sin(t * 1.4 + p.ph) * 0.03 + Math.sin(t * 0.45 + p.x * 0.002) * 0.025;
+  const sw = Math.sin(t * 1.4 + p.ph) * 0.03 + Math.sin(t * 0.45 + p.x * 0.002) * 0.025 + (GFX.q ? windAt(p.x, p.y - 60, t) * 0.03 * (p.h > 2 ? 1 : 0.5) : 0);
   ctx.save();
   if (p.fade > 0.02) ctx.globalAlpha = 1 - p.fade * 0.6;
   ctx.translate(p.x, p.y); ctx.transform(1, 0, -sw, 1, 0, 0);
@@ -1618,6 +1624,7 @@ function drawLighting(t) {
   }
   for (const d of FX.dying) L(d.x, d.y, 120, 1 - d.t / 0.42);
   ctx.drawImage(LIGHT, 0, 0, view.w, view.h);
+  lightColor(t);
 }
 function drawClouds(t, x0, y0, vw, vh) {   // low drifting mist, faintly lit
   if (!MIST) MIST = tinted(CLOUD, 'rgb(170,190,235)');
@@ -1735,6 +1742,7 @@ function drawScenery(x0, y0, vw, vh, t) {
   const k = view.w / vw;
   ctx.drawImage(mapCanvas, x0, y0, vw, vh, 0, 0, view.w, view.h);
   ctx.save(); ctx.scale(k, k); ctx.translate(-x0, -y0);
+  drawPondReflections(t, x0, y0, vw, vh);
   drawPondFx(t, x0, y0, vw, vh);
   const vis = [];
   for (const p of PROPS) if (p.x > x0 - 150 && p.x < x0 + vw + 150 && p.y > y0 - 20 && p.y < y0 + vh + 220) vis.push(p);
@@ -1808,6 +1816,404 @@ function buildMapCanvas() {
   m.fillStyle = rad(m, w / 2, h / 2, w * 0.45, w / 2, h / 2, w * 0.75, [[0, 'rgba(0,0,0,0)'], [1, 'rgba(20,40,30,0.35)']]); m.fillRect(0, 0, w, h);
   nightGrade(mapCanvas, 0.35, '#8394BE', false);
 }
+
+/* =====================================================================
+   GFX: post-processing, projected shadows, rim light, coloured light,
+   water reflections, live grass, shockwaves, cinematic camera.
+   Purely visual: nothing here touches the simulation.
+   ===================================================================== */
+const HAS_FILTER = (() => { try { const c = document.createElement('canvas').getContext('2d'); c.filter = 'blur(2px)'; return c.filter === 'blur(2px)'; } catch (e) { return false; } })();
+// q: 0 low (no post, no live grass) · 1 medium · 2 ultra (tilt-shift, double shadows, plateau grass)
+const GFX = { q: HAS_FILTER ? 2 : 1, auto: true, ema: 16, bad: 0, ts: 1, slowT: 0, slowK: 1, punch: 0, px: 0, py: 0, waves: [], decals: [], toast: null, lights: [] };
+try { const q = localStorage.getItem('inkArenaGfx'); if (q !== null && q !== '') { GFX.q = clamp(+q, 0, 2); GFX.auto = false; } } catch (e) {}
+const GFX_NAMES = ['Graphics · low', 'Graphics · medium', 'Graphics · ultra'];
+function setGfx(q, manual) {
+  GFX.q = q; GFX.bad = 0; GFX.toast = { text: GFX_NAMES[q] + (manual ? '' : ' (auto)'), t: 0 };
+  if (manual) { GFX.auto = false; try { localStorage.setItem('inkArenaGfx', String(q)); } catch (e) {} }
+}
+// frame-time watchdog: step quality down if the machine can't keep up
+function gfxWatch(dt) {
+  if (dt <= 0 || dt >= 0.1) return;
+  GFX.ema = GFX.ema * 0.94 + dt * 1000 * 0.06;
+  if (!GFX.auto || G.state !== 'play' || GFX.q === 0) return;
+  GFX.bad = GFX.ema > 26 ? GFX.bad + dt : Math.max(0, GFX.bad - dt * 0.5);
+  if (GFX.bad > 2.5) { setGfx(GFX.q - 1, false); GFX.ema = 16; }
+}
+function slowmo(dur, k) { GFX.slowK = GFX.slowT > 0 ? Math.min(GFX.slowK, k) : k; GFX.slowT = Math.max(GFX.slowT, dur); }
+function punch(x, y, k) { if (k >= GFX.punch) { GFX.punch = k; GFX.px = x; GFX.py = y; } }
+function wave(x, y, R, dur, team, strength = 1) { if (GFX.waves.length < 5) GFX.waves.push({ x, y, R, dur, team, s: strength * (team ? 0.7 : 1), t: 0 }); }
+function decal(x, y, R, dur, team, kind) { if (GFX.decals.length < 8) GFX.decals.push({ x, y, R, dur, team, kind, t: 0, rot: Math.random() * TAU }); }
+function updateGfx(dt) {
+  GFX.punch = Math.max(0, GFX.punch - dt * 2.4);
+  for (const w of GFX.waves) w.t += dt;
+  GFX.waves = GFX.waves.filter(w => w.t < w.dur);
+  for (const d of GFX.decals) d.t += dt;
+  GFX.decals = GFX.decals.filter(d => d.t < d.dur);
+  if (GFX.toast) { GFX.toast.t += dt; if (GFX.toast.t > 2.2) GFX.toast = null; }
+}
+// a travelling gust: 0 calm … ~1.3 strong, used by grass and trees alike
+function windAt(x, y, t) {
+  const g = Math.sin(x * 0.0032 + y * 0.0021 - t * 1.25);
+  return 0.18 + Math.sin(t * 0.8 + x * 0.006) * 0.12 + Math.pow(Math.max(0, g), 3) * 1.1;
+}
+
+/* ---------- silhouettes (cached): shadows and rim light ---------- */
+function silhouette(spr, color, blurPx, res = 2, pad = 6) {
+  const c = makeCanvas((spr.lw + pad * 2) * res, (spr.lh + pad * 2) * res), g = c.getContext('2d');
+  if (blurPx && HAS_FILTER) g.filter = `blur(${blurPx * res}px)`;
+  g.drawImage(tinted(spr, color), pad * res, pad * res, spr.lw * res, spr.lh * res);
+  c.lw = spr.lw + pad * 2; c.lh = spr.lh + pad * 2; c.ox = spr.ox + pad; c.oy = spr.oy + pad;
+  return c;
+}
+const RIM_COL = ['#FFC870', '#A47CFF'];
+function shadowSpr(kind, team) {
+  const k = 'sh_' + kind + team;
+  return SPR[k] || (SPR[k] = silhouette(SPR.body[kind][team], '#000', 2.2, 1.5, 8));
+}
+function rimSpr(kind, team, col) {
+  const k = 'rim_' + kind + team + col;
+  return SPR[k] || (SPR[k] = silhouette(SPR.body[kind][team], RIM_COL[col], 0.9, 3, 4));
+}
+function propShadowSpr(spr) { return spr._sh || (spr._sh = silhouette(spr, '#000', 3, 1, 10)); }
+
+/* ---------- lights of this frame (lanterns, spires, Lumen's lantern) ---------- */
+// col: 0 warm, 1 violet, 2 Lumen gold, 3 ink-red
+function frameLights(t) {
+  const Ls = GFX.lights; Ls.length = 0;
+  const cam = G.cam, vis = (x, y, R) => x + R > cam.x && x - R < cam.x + view.w && y + R > cam.y - 40 && y - R < cam.y + view.h + 120;
+  for (const l of LANTERNS) if (vis(l.x, l.y, 280)) Ls.push({ x: l.x, y: l.y - 10, R: 280, a: l.gloom ? 0.6 : 0.85, col: l.gloom ? 1 : 0, h: 70 });
+  for (const u of G.units) if (u.isStructure && u.alive) {
+    const R = u.kind === 'base' ? 560 : 380;
+    if (vis(u.x, u.y, R)) Ls.push({ x: u.x, y: u.y + 10, R, a: u.team ? 0.55 : 0.8, col: u.team ? 3 : 0, h: 120 });
+  }
+  const p = G.player;
+  if (isActive(p)) Ls.push({ x: p.x + 16, y: p.y - 2, R: 330, a: 0.95, col: 2, h: 46, src: p });
+  const e = G.enemyHero;
+  if (isActive(e) && vis(e.x, e.y, 220)) Ls.push({ x: e.x, y: e.y, R: 220, a: 0.5, col: 1, h: 50, src: e });
+  for (const pr of G.projectiles) if (pr.kind === 'q') Ls.push({ x: pr.x, y: pr.y, R: 240, a: 0.9, col: pr.team ? 1 : 2, h: 30 });
+  return Ls;
+}
+function castShadow(u, L, w) {
+  const S = CHAR[u.kind][u.team], s = u.kind === 'hero' ? 1.35 : 1.2, R = u.r * s, H = S.h * R;
+  const dx = u.x - L.x, dy = u.y - L.y, d = Math.hypot(dx, dy) || 1, a = Math.atan2(dy, dx);
+  const len = clamp(0.3 + d / L.h * 0.28, 0.35, 1.5), sil = shadowSpr(u.kind, u.team), ground = u.y + R * 0.45;
+  ctx.save(); ctx.globalAlpha = Math.min(0.55, w * 0.7);
+  ctx.translate(u.x, ground); ctx.rotate(a + Math.PI / 2); ctx.scale(1, len);
+  ctx.drawImage(sil, -sil.lw * s / 2, -(R * 0.14 + H / 2) - sil.lh * s / 2, sil.lw * s, sil.lh * s);
+  ctx.restore();
+}
+// projected shadows away from the two strongest lights + remember the key light for the rim
+function drawShadows() {
+  const cam = G.cam, Ls = GFX.lights;
+  for (const u of G.units) {
+    u._rim = null;
+    if (u.isStructure || !isActive(u)) continue;
+    if (u.x < cam.x - 120 || u.x > cam.x + view.w + 120 || u.y < cam.y - 120 || u.y > cam.y + view.h + 160) continue;
+    let b1 = null, w1 = 0, b2 = null, w2 = 0;
+    for (const L of Ls) {
+      if (L.src === u) continue;
+      const d = Math.hypot(u.x - L.x, u.y - L.y);
+      if (d > L.R) continue;
+      const w = L.a * (1 - d / L.R);
+      if (w > w1) { b2 = b1; w2 = w1; b1 = L; w1 = w; } else if (w > w2) { b2 = L; w2 = w; }
+    }
+    if (!b1) continue;
+    castShadow(u, b1, w1);
+    if (b2 && GFX.q > 1) castShadow(u, b2, w2 * 0.8);
+    const d = Math.hypot(b1.x - u.x, b1.y - u.y) || 1;
+    u._rim = { dx: (b1.x - u.x) / d, dy: (b1.y - u.y) / d, col: b1.col === 1 || b1.col === 3 ? 1 : 0, a: Math.min(1, w1 * 1.6) };
+  }
+}
+// trees near lanterns get a soft projected shadow baked into the ground once
+function bakeLanternShadows() {
+  const m = mapCanvas.getContext('2d');
+  m.save();
+  for (const l of LANTERNS) for (const p of PROPS) {
+    const dx = p.x - l.x, dy = p.y - l.y, d = Math.hypot(dx, dy);
+    if (d > 250 || d < 20) continue;
+    const sil = propShadowSpr(p.spr), a = Math.atan2(dy, dx);
+    m.globalAlpha = 0.32 * (1 - d / 250);
+    m.setTransform(1, 0, 0, 1, p.x, p.y); m.rotate(a + Math.PI / 2); m.scale(p.sc * 0.9, p.sc * clamp(0.4 + d / 260, 0.5, 1.2));
+    m.drawImage(sil, -sil.ox, -sil.oy, sil.lw, sil.lh);
+  }
+  m.restore();
+}
+
+/* ---------- coloured light: warm and violet pools on top of the darkness ---------- */
+let LCOL = null; const LCS = {};
+const LIGHT_RGB = ['255,166,72', '138,92,255', '255,214,140', '255,70,120'];
+function lcSpr(col) {
+  if (LCS[col]) return LCS[col];
+  const c = makeCanvas(128, 128), g = c.getContext('2d'), rgb = LIGHT_RGB[col];
+  g.fillStyle = rad(g, 64, 64, 0, 64, 64, 64, [[0, `rgba(${rgb},1)`], [0.35, `rgba(${rgb},0.55)`], [1, `rgba(${rgb},0)`]]); g.fillRect(0, 0, 128, 128);
+  return (LCS[col] = c);
+}
+function lightColor(t) {
+  if (GFX.q === 0) return;
+  const sc = 0.25, W = Math.ceil(view.w * sc), H = Math.ceil(view.h * sc), cam = G.cam;
+  if (!LCOL || LCOL.width !== W || LCOL.height !== H) LCOL = makeCanvas(W, H);
+  const g = LCOL.getContext('2d');
+  g.setTransform(1, 0, 0, 1, 0, 0); g.globalCompositeOperation = 'source-over'; g.globalAlpha = 1; g.clearRect(0, 0, W, H);
+  g.setTransform(sc, 0, 0, sc, -cam.x * sc, -cam.y * sc); g.globalCompositeOperation = 'lighter';
+  for (const L of GFX.lights) { g.globalAlpha = Math.min(1, L.a * 0.9); const r = L.R * 0.95; g.drawImage(lcSpr(L.col), L.x - r, L.y - r * 0.8, r * 2, r * 1.6); }
+  for (const e of G.effects) {
+    const k = e.t / e.dur;
+    if (e.type === 'ering') { g.globalAlpha = (1 - k) * 0.6; const r = e.r * 1.5; g.drawImage(lcSpr(e.team ? 1 : 2), e.x - r, e.y - r * 0.7, r * 2, r * 1.4); }
+    else if (e.type === 'qhit') { g.globalAlpha = (1 - k) * 0.6; g.drawImage(lcSpr(e.team ? 1 : 2), e.x - 200, e.y - 160, 400, 320); }
+  }
+  ctx.save();
+  ctx.globalCompositeOperation = 'overlay'; ctx.globalAlpha = 0.42; ctx.drawImage(LCOL, 0, 0, view.w, view.h);
+  ctx.restore();
+}
+
+/* ---------- water: mirrored trees, lanterns and fireflies, rippled ---------- */
+let RW = null;
+function drawPondReflections(t, x0, y0, vw, vh) {
+  if (GFX.q === 0) return;
+  for (const P of PONDS) {
+    if (P.x + P.R < x0 || P.x - P.R > x0 + vw || P.y + P.R < y0 || P.y - P.R > y0 + vh) continue;
+    const ry = P.R * 0.7, w = Math.ceil(P.R * 2 + 12), h = Math.ceil(ry * 2 + 12), ox = P.x - P.R - 6, oy = P.y - ry - 6;
+    if (!RW || RW.width < w || RW.height < h) RW = makeCanvas(Math.max(w, RW ? RW.width : 0), Math.max(h, RW ? RW.height : 0));
+    const g = RW.getContext('2d');
+    g.setTransform(1, 0, 0, 1, 0, 0); g.globalCompositeOperation = 'source-over'; g.globalAlpha = 1; g.clearRect(0, 0, RW.width, RW.height);
+    // night sky in the water: deep blue with a moon glint
+    g.fillStyle = lin(g, 0, 0, 0, h, [[0, 'rgba(10,16,40,0.55)'], [1, 'rgba(30,50,90,0.25)']]); g.fillRect(0, 0, w, h);
+    g.translate(-ox, -oy);
+    const near = [];
+    for (const p of PROPS) if (Math.abs(p.x - P.x) < P.R + 70 && p.y > P.y - ry - 60 && p.y < P.y + ry * 0.4) near.push(p);
+    near.sort((a, b) => b.y - a.y);
+    for (const p of near) { g.save(); g.translate(p.x, p.y); g.scale(1, -0.85); blit(g, p.spr, 0, 0, p.sc); g.restore(); }
+    for (const l of LANTERNS) if (Math.abs(l.x - P.x) < P.R + 60 && l.y > P.y - ry - 60 && l.y < P.y + ry) {
+      g.save(); g.translate(l.x, l.y); g.scale(1, -0.85); blit(g, l.spr, 0, 0, 1); g.restore();
+      glow(g, l.x, l.y + 58, 90, l.gloom ? '#A070FF' : '#FFC24A', 0.8);
+    }
+    for (const m of FX.motes) if (Math.abs(m.x - P.x) < P.R && Math.abs(m.y + 40 - P.y) < ry) glow(g, m.x, 2 * P.y - m.y - 30, 12, '#D8F08A', 0.5);
+    // moon glint: a stretched highlight that shimmers
+    g.save(); g.translate(P.x - P.R * 0.25, P.y - ry * 0.35); g.scale(3.2, 0.32); glow(g, 0, 0, 46, '#DCE6FF', 0.45 + Math.sin(t * 1.7) * 0.15); g.restore();
+    g.setTransform(1, 0, 0, 1, 0, 0); g.globalCompositeOperation = 'source-atop'; g.fillStyle = 'rgba(24,44,90,0.38)'; g.fillRect(0, 0, w, h);
+    // copy back in thin strips with a travelling sine offset = ripples
+    ctx.save(); ell(ctx, P.x, P.y, P.R, ry); ctx.clip();
+    ctx.globalAlpha = 0.62;
+    for (let y = 0; y < h; y += 2) {
+      const off = Math.sin(y * 0.32 + t * 2.4) * (0.5 + (y / h) * 1.8) + Math.sin(y * 0.11 - t * 1.3) * 0.8;
+      ctx.drawImage(RW, 0, y, w, 2, ox + off, oy + y, w, 2);
+    }
+    // glints that run across the surface
+    ctx.globalCompositeOperation = 'lighter'; ctx.strokeStyle = 'rgba(210,225,255,0.5)'; ctx.lineWidth = 1.2; ctx.lineCap = 'round';
+    for (let i = 0; i < 7; i++) {
+      const k = (t * 0.12 + i * 0.37) % 1, gy = P.y - ry + k * ry * 2, gx = P.x + Math.sin(i * 3.1 + t * 0.4) * P.R * 0.5, len = 6 + (i % 3) * 5;
+      ctx.globalAlpha = Math.sin(k * Math.PI) * (0.35 + 0.25 * Math.sin(t * 3 + i));
+      ctx.beginPath(); ctx.moveTo(gx - len, gy); ctx.lineTo(gx + len, gy); ctx.stroke();
+    }
+    ctx.restore();
+  }
+}
+
+/* ---------- live grass: blades that sway with gusts and part around feet ---------- */
+let GRASS = null;
+function buildGrass() {
+  const rnd = mulberry(4242), { w, h, baseClear } = CONFIG.map, cell = 200, cols = Math.ceil(w / cell), rows = Math.ceil(h / cell);
+  GRASS = { cell, cols, rows, b: Array.from({ length: cols * rows }, () => []), stamp: 0 };
+  const add = (x, y, tall, plateau) => {
+    if (x < 4 || y < 4 || x > w - 4 || y > h - 4) return;
+    if (PONDS.some(P => Math.hypot(P.x - x, (P.y - y) / 0.7) < P.R + 22)) return;
+    if (CONFIG.bases.some(b => Math.hypot(b.x - x, b.y - y) < baseClear - 6)) return;
+    const t = regionT(x, y), n = 3 + Math.floor(rnd() * 3), blades = [];
+    for (let i = 0; i < n; i++) blades.push([(rnd() - 0.5) * 13, (tall ? 13 : 8) + rnd() * (tall ? 13 : 7), (rnd() - 0.5) * 0.7, rnd() < 0.5 ? 0 : 1]);
+    GRASS.b[Math.floor(y / cell) * cols + Math.floor(x / cell)].push({ x, y, t, blades, ph: rnd() * TAU, p: 0, tg: 0, st: 0, plateau });
+  };
+  // dense wild grass on the path edges, where units brush through it
+  for (let i = 0; i < 26000; i++) {
+    const x = rnd() * w, y = rnd() * h;
+    if (blockedAt(x, y)) continue;
+    let near = false;
+    for (let k = 0; k < 8 && !near; k++) { const a = k / 8 * TAU; if (blockedAt(x + Math.cos(a) * 42, y + Math.sin(a) * 42)) near = true; }
+    if (near) add(x, y, true, false);
+  }
+  // sparse meadow on the plateaus (ultra only)
+  for (let gy = 20; gy < h; gy += 46) for (let gx = 20; gx < w; gx += 46) {
+    const x = gx + (rnd() - 0.5) * 40, y = gy + (rnd() - 0.5) * 40;
+    if (blockedAt(x, y) && blockedAt(x, y - 30)) add(x, y, false, true);
+  }
+}
+const GRASS_COL = ['#5F9A6A', '#3E7552', '#6A5C9E', '#463B78'];
+function drawGrass(t, dt) {
+  if (!GRASS || GFX.q === 0) return;
+  const cam = G.cam, C = GRASS.cell, B = GRASS.b, cols = GRASS.cols;
+  const c0 = Math.max(0, Math.floor((cam.x - 30) / C)), c1 = Math.min(cols - 1, Math.floor((cam.x + view.w + 30) / C));
+  const r0 = Math.max(0, Math.floor((cam.y - 10) / C)), r1 = Math.min(GRASS.rows - 1, Math.floor((cam.y + view.h + 40) / C));
+  const stamp = ++GRASS.stamp;
+  // feet push the blades aside
+  for (const u of G.units) {
+    if (u.isStructure || !isActive(u) || u.x < cam.x - 60 || u.x > cam.x + view.w + 60 || u.y < cam.y - 60 || u.y > cam.y + view.h + 60) continue;
+    const R = u.r + 22, fy = u.y + u.r * 0.45;
+    const a0 = Math.max(0, Math.floor((u.x - R) / C)), a1 = Math.min(cols - 1, Math.floor((u.x + R) / C));
+    const b0 = Math.max(0, Math.floor((fy - R) / C)), b1 = Math.min(GRASS.rows - 1, Math.floor((fy + R) / C));
+    for (let r = b0; r <= b1; r++) for (let c = a0; c <= a1; c++) for (const g of B[r * cols + c]) {
+      const dx = g.x - u.x, dy = (g.y - fy) * 1.7, d = Math.hypot(dx, dy);
+      if (d >= R) continue;
+      if (g.st !== stamp) { g.st = stamp; g.tg = 0; }
+      g.tg += (dx >= 0 ? 1 : -1) * (1 - d / R) * 1.8;
+    }
+  }
+  const paths = [new Path2D(), new Path2D(), new Path2D(), new Path2D()], ultra = GFX.q > 1, kd = Math.min(1, dt * 14), ku = Math.min(1, dt * 2.6);
+  for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) for (const g of B[r * cols + c]) {
+    if (g.plateau && !ultra) continue;
+    if (g.x < cam.x - 20 || g.x > cam.x + view.w + 20 || g.y < cam.y - 4 || g.y > cam.y + view.h + 30) continue;
+    const tg = g.st === stamp ? clamp(g.tg, -1.4, 1.4) : 0;
+    g.p += (tg - g.p) * (Math.abs(tg) > Math.abs(g.p) ? kd : ku);
+    const wind = windAt(g.x, g.y, t) * (g.t > 0.62 ? 0.55 : 1), sway = Math.sin(t * 2.1 + g.ph) * 0.07, flat = Math.min(0.55, Math.abs(g.p) * 0.4);
+    const ci = g.t > 0.62 ? 2 : 0;
+    for (const [ox, hh, lean, col] of g.blades) {
+      const bx = g.x + ox, by = g.y, bend = lean + wind * 0.75 + sway + g.p * 1.25, hgt = hh * (1 - flat);
+      const P = paths[ci + col];
+      P.moveTo(bx, by); P.quadraticCurveTo(bx + bend * hgt * 0.2, by - hgt * 0.6, bx + bend * hgt * 0.75, by - hgt);
+    }
+  }
+  ctx.save(); ctx.lineCap = 'round'; ctx.lineWidth = 2.1;
+  for (let i = 0; i < 4; i++) { ctx.strokeStyle = GRASS_COL[i]; ctx.stroke(paths[i]); }
+  ctx.restore();
+}
+
+/* ---------- ground decals: glowing rune circles that burn out ---------- */
+function drawDecals() {
+  for (const d of GFX.decals) {
+    const k = d.t / d.dur, a = k < 0.12 ? k / 0.12 : 1 - (k - 0.12) / 0.88, col = d.team ? '#9A6CFF' : '#FFC56A';
+    ctx.save(); ctx.translate(d.x, d.y + 8); ctx.scale(1, 0.62); ctx.rotate(d.rot + d.t * (d.team ? -0.6 : 0.6));
+    ctx.globalCompositeOperation = 'lighter'; ctx.globalAlpha = a * 0.75; ctx.strokeStyle = col; ctx.lineWidth = 2.5;
+    ctx.beginPath(); ctx.arc(0, 0, d.R, 0, TAU); ctx.stroke();
+    ctx.lineWidth = 1.2; ctx.beginPath(); ctx.arc(0, 0, d.R * 0.82, 0, TAU); ctx.stroke();
+    const n = d.kind === 'big' ? 24 : 12;
+    for (let i = 0; i < n; i++) {
+      const b = i / n * TAU; ctx.save(); ctx.rotate(b); ctx.translate(d.R * 0.91, 0);
+      ctx.beginPath(); if (i % 3 === 0) { ctx.moveTo(-5, 0); ctx.lineTo(0, -4); ctx.lineTo(5, 0); ctx.lineTo(0, 4); ctx.closePath(); } else { ctx.moveTo(-3, 0); ctx.lineTo(3, 0); }
+      ctx.stroke(); ctx.restore();
+    }
+    ctx.globalAlpha = a * 0.16; ctx.fillStyle = col; ctx.beginPath(); ctx.arc(0, 0, d.R * 0.82, 0, TAU); ctx.fill();
+    ctx.restore();
+  }
+}
+
+/* ---------- post-processing: shockwaves, punch-in, tilt-shift, bloom, anamorphic streaks, grain ---------- */
+const PF = {};
+function pfCanvas(name, w, h) {
+  let c = PF[name];
+  if (!c || c.width !== w || c.height !== h) { c = PF[name] = makeCanvas(w, h); PF[name + 'M'] = null; }
+  return c;
+}
+function grainPattern() {
+  if (PF.grainP) return PF.grainP;
+  const c = makeCanvas(160, 160), g = c.getContext('2d'), img = g.createImageData(160, 160);
+  for (let i = 0; i < img.data.length; i += 4) { const v = Math.random() * 255 | 0; img.data[i] = img.data[i + 1] = img.data[i + 2] = v; img.data[i + 3] = 255; }
+  g.putImageData(img, 0, 0);
+  return (PF.grainP = ctx.createPattern(c, 'repeat'));
+}
+function postFX(t, world) {
+  if (GFX.q === 0 || !HAS_FILTER) return;
+  const cw = canvas.width, ch = canvas.height, dpr = view.dpr;
+  ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
+  const hw = cw >> 1, hh = ch >> 1, S = pfCanvas('snap', hw, hh), sg = S.getContext('2d');
+  sg.globalCompositeOperation = 'copy'; sg.drawImage(canvas, 0, 0, hw, hh); sg.globalCompositeOperation = 'source-over';
+  if (world) {
+    // refraction rings: the scene inside an expanding annulus is drawn slightly magnified
+    for (const w of GFX.waves) {
+      const k = w.t / w.dur, e = 1 - Math.pow(1 - k, 3), R = w.R * (0.12 + 0.88 * e) * dpr, th = (30 * (1 - k) + 6) * dpr;
+      const sx = (w.x - G.cam.x) * dpr, sy = (w.y - G.cam.y) * dpr, m = 1 + 0.05 * w.s * (1 - k);
+      ctx.save(); ctx.beginPath(); ctx.ellipse(sx, sy, R + th, (R + th) * 0.62, 0, 0, TAU); ctx.ellipse(sx, sy, Math.max(1, R - th), Math.max(1, R - th) * 0.62, 0, 0, TAU); ctx.clip('evenodd');
+      ctx.drawImage(S, sx * (1 - m), sy * (1 - m), cw * m, ch * m);
+      ctx.globalCompositeOperation = 'lighter'; ctx.globalAlpha = (1 - k) * 0.22 * w.s; ctx.strokeStyle = w.team ? '#B496FF' : '#FFE2A6'; ctx.lineWidth = 2.5 * dpr;
+      ctx.beginPath(); ctx.ellipse(sx, sy, R, R * 0.62, 0, 0, TAU); ctx.stroke();
+      ctx.restore();
+    }
+    // punch-in: a short radial zoom blur toward the impact
+    if (GFX.punch > 0.02) {
+      const k = GFX.punch, fx = (GFX.px - G.cam.x) * dpr, fy = (GFX.py - G.cam.y) * dpr;
+      for (let i = 1; i <= 3; i++) { const m = 1 + 0.016 * i * k; ctx.globalAlpha = 0.2 * k; ctx.drawImage(S, fx * (1 - m), fy * (1 - m), cw * m, ch * m); }
+      ctx.globalAlpha = 1;
+    }
+    // tilt-shift: soft focus falloff at the top and bottom of the frame
+    if (GFX.q > 1) {
+      const tw = hw >> 1, th2 = hh >> 1, T = pfCanvas('tilt', tw, th2), tg = T.getContext('2d');
+      tg.globalCompositeOperation = 'copy'; tg.filter = `blur(${1.1 * dpr}px)`; tg.drawImage(S, 0, 0, tw, th2); tg.filter = 'none';
+      tg.globalCompositeOperation = 'destination-in';
+      if (!PF.tiltM) PF.tiltM = lin(tg, 0, 0, 0, th2, [[0, 'rgba(0,0,0,0.95)'], [0.17, 'rgba(0,0,0,0)'], [0.78, 'rgba(0,0,0,0)'], [1, 'rgba(0,0,0,0.95)']]);
+      tg.fillStyle = PF.tiltM; tg.fillRect(0, 0, tw, th2); tg.globalCompositeOperation = 'source-over';
+      ctx.drawImage(T, 0, 0, cw, ch);
+    }
+  }
+  // bloom: bright parts, blurred at quarter resolution, screened back on
+  const qw = Math.max(8, cw >> 2), qh = Math.max(8, ch >> 2), B = pfCanvas('bloom', qw >> 1, qh >> 1), bg = B.getContext('2d');
+  bg.globalCompositeOperation = 'copy'; bg.filter = world ? `brightness(0.5) contrast(6) saturate(1.5) blur(${2 * dpr}px)` : `brightness(0.72) contrast(2.9) saturate(1.35) blur(${2 * dpr}px)`; bg.drawImage(S, 0, 0, B.width, B.height); bg.filter = 'none'; bg.globalCompositeOperation = 'source-over';
+  ctx.globalCompositeOperation = 'screen'; ctx.globalAlpha = world ? 0.55 : 0.45; ctx.drawImage(B, 0, 0, cw, ch);
+  // anamorphic streaks: hard highlights squeezed horizontally, then stretched back out, tinted blue
+  const a1w = Math.max(4, qw >> 2), A1 = pfCanvas('ana1', a1w, qh), a1 = A1.getContext('2d');
+  a1.globalCompositeOperation = 'copy'; a1.imageSmoothingQuality = 'high'; a1.filter = 'brightness(0.5) contrast(7)'; a1.drawImage(S, 0, 0, a1w, qh); a1.filter = 'none';
+  const a2w = Math.max(2, qw >> 4), A2 = pfCanvas('ana2', a2w, qh), a2 = A2.getContext('2d');
+  a2.globalCompositeOperation = 'copy'; a2.imageSmoothingQuality = 'high'; a2.drawImage(A1, 0, 0, a2w, qh);
+  a2.globalCompositeOperation = 'multiply'; a2.fillStyle = 'rgb(120,160,255)'; a2.fillRect(0, 0, a2w, qh);
+  ctx.globalCompositeOperation = 'lighter'; ctx.globalAlpha = 0.5; ctx.drawImage(A2, 0, 0, cw, ch);
+  // filmic split-tone (ultra): cool shadows / warm highlights, then film grain
+  if (GFX.q < 2) { ctx.restore(); return; }
+  ctx.globalCompositeOperation = 'soft-light'; ctx.globalAlpha = 0.2;
+  if (!PF.toneM || PF.toneH !== ch) { PF.toneM = lin(ctx, 0, 0, 0, ch, [[0, '#3A5A9A'], [0.6, '#6A6A80'], [1, '#9A7040']]); PF.toneH = ch; }
+  ctx.fillStyle = PF.toneM; ctx.fillRect(0, 0, cw, ch);
+  ctx.globalCompositeOperation = 'overlay'; ctx.globalAlpha = 0.07;
+  const gx = Math.random() * 160 | 0, gy = Math.random() * 160 | 0;
+  ctx.translate(-gx, -gy); ctx.scale(dpr, dpr); ctx.fillStyle = grainPattern(); ctx.fillRect(0, 0, cw / dpr + 160, ch / dpr + 160);
+  ctx.restore();
+}
+function drawGfxToast() {
+  const T = GFX.toast; if (!T) return;
+  const a = Math.min(1, T.t * 5, (2.2 - T.t) * 3);
+  ctx.save(); ctx.globalAlpha = a; ctx.font = font(12, 600);
+  const w = ctx.measureText(T.text).width + 40, x = view.w / 2 - w / 2, y = view.h - 150;
+  ctx.fillStyle = 'rgba(10,11,22,0.8)'; ctx.strokeStyle = COLORS.line; ctx.beginPath(); ctx.roundRect(x, y, w, 30, 15); ctx.fill(); ctx.stroke();
+  text(ctx, T.text, view.w / 2, y + 19.5, 12, COLORS.gold, 'center', 'alphabetic', 600);
+  ctx.restore();
+}
+
+/* ---------- cinematic moments and heavier debris ---------- */
+function debris(x, y, n, cols, spread = 1) {
+  for (let i = 0; i < n; i++) {
+    const a = -Math.PI / 2 + (Math.random() - 0.5) * 2.8, v = (220 + Math.random() * 380) * spread;
+    part({ type: 'chunk', x: x + (Math.random() - 0.5) * 40, y: y - Math.random() * 30, vx: Math.cos(a) * v * 0.8, vy: Math.sin(a) * v, g: 1100, gy: y + 30 + (Math.random() - 0.3) * 70, life: 2.2 + Math.random(), max: 3.2, size: 4 + Math.random() * 8, color: cols[i % cols.length], rot: Math.random() * TAU, vr: (Math.random() - 0.5) * 14 });
+  }
+}
+function dustRing(x, y, n, R, color) {
+  for (let i = 0; i < n; i++) { const a = i / n * TAU + Math.random() * 0.2, v = R * (2.2 + Math.random()); part({ type: 'puff', x: x + Math.cos(a) * 20, y: y + Math.sin(a) * 12, vx: Math.cos(a) * v, vy: Math.sin(a) * v * 0.55, life: 0.9 + Math.random() * 0.5, max: 1.4, size: 16 + Math.random() * 14, color }); }
+}
+HOOKS.onDeath.push((u, killer) => {
+  const y0 = u.y;
+  if (u.isStructure) {
+    const big = u.kind === 'base';
+    wave(u.x, u.y - 20, big ? 560 : 360, big ? 1.0 : 0.75, u.team, 1.4);
+    punch(u.x, u.y - 40, big ? 1 : 0.8);
+    decal(u.x, u.y, big ? 200 : 120, 2.4, 1 - u.team, 'big');
+    debris(u.x, u.y - 50, big ? 34 : 22, u.team ? ['#2A2340', '#463A70', '#1A1428', '#7A5ACF'] : ['#D8C8A4', '#9C8A68', '#E8B45A', '#6E6150'], big ? 1.3 : 1);
+    dustRing(u.x, y0 + 10, big ? 36 : 26, big ? 120 : 80, 'rgba(150,142,165,0.42)');
+    for (let i = 0; i < (big ? 12 : 7); i++) part({ type: 'puff', x: u.x + (Math.random() - 0.5) * 60, y: u.y - 40 - Math.random() * 40, vx: (Math.random() - 0.5) * 20, vy: -20 - Math.random() * 30, g: -14, life: 2.4 + Math.random(), max: 3.4, size: 26 + Math.random() * 26, color: 'rgba(34,30,48,0.5)' });
+    if (big || (G.state === 'play' && u.team === 1)) slowmo(big ? 1.4 : 0.55, big ? 0.25 : 0.45);
+  } else if (u.kind === 'hero') {
+    wave(u.x, u.y - 10, 240, 0.55, u.team, 1.1);
+    punch(u.x, u.y - 20, 0.75);
+    slowmo(0.7, 0.35);
+    if (u.team === 0) for (let i = 0; i < 3; i++) part({ type: 'spark', x: u.x + (i - 1) * 10, y: u.y - 30, vx: (i - 1) * 8, vy: -60, g: -25, life: 1.8, max: 1.8, size: 30, color: '#FFE2A6' });
+  } else if (u.team === 1) {
+    // ink dissolves upward as ash
+    for (let i = 0; i < 12; i++) part({ type: 'confetti', x: u.x + (Math.random() - 0.5) * 22, y: u.y - Math.random() * 26, vx: (Math.random() - 0.5) * 40, vy: -30 - Math.random() * 50, g: -40, life: 0.9 + Math.random() * 0.8, max: 1.7, size: 3 + Math.random() * 4, color: ['#2A1E48', '#5A3E9E', '#B48CFF'][i % 3], rot: Math.random() * TAU, vr: (Math.random() - 0.5) * 8 });
+  } else {
+    // a little soul light rises from a fallen keeper
+    part({ type: 'spark', x: u.x, y: u.y - 16, vx: (Math.random() - 0.5) * 10, vy: -40, g: -30, life: 1.4, max: 1.4, size: 24, color: '#FFE2A6' });
+  }
+});
+HOOKS.onAbility.push((type, x, y, team, extra) => {
+  if (type === 'E') {
+    wave(x, y + 4, CONFIG.abilities.E.radius * 1.15, 0.5, team, 1.2);
+    decal(x, y, CONFIG.abilities.E.radius * 0.95, 1.3, team, 'big');
+    if (team === 0) punch(x, y, 0.35 + Math.min(0.4, (extra && extra.hits || 0) * 0.08));
+  } else if (type === 'Q') { wave(x, y - 10, 110, 0.32, team, 0.8); decal(x, y, 40, 0.8, team, 'small'); }
+  else if (type === 'W') { wave(extra.sx, extra.sy, 70, 0.3, team, 0.6); wave(x, y, 90, 0.35, team, 0.8); }
+});
 
 /* ---------- juice: particles, floating numbers, screen shake ---------- */
 const FX = { parts: [], nums: [], ghosts: [], dying: [], motes: [], post: [], banner: null, shake: 0, match: 0 };
@@ -1883,7 +2289,7 @@ function updateFX(dt) {
     }
     m.x += (m.vx + Math.sin(G.time * 0.8 + m.ph) * 14) * dt; m.y += (m.vy + Math.cos(G.time * 0.6 + m.ph) * 8) * dt;
   }
-  for (const p of FX.parts) { p.life -= dt; if (p.type === 'leaf') p.x += Math.sin(p.life * 3 + p.rot) * 26 * dt; p.x += p.vx * dt; p.y += p.vy * dt; if (p.g) p.vy += p.g * dt; else { p.vx *= 1 - 3 * dt; p.vy *= 1 - 3 * dt; } if (p.vr) p.rot += p.vr * dt; }
+  for (const p of FX.parts) { if (p.gy != null && p.y > p.gy && p.vy > 0) { p.y = p.gy; p.vy *= -0.3; p.vx *= 0.5; p.vr = (p.vr || 0) * 0.5; if (p.vy > -40) { p.vx = 0; p.vy = 0; p.vr = 0; p.g = 1e-6; p.gy = null; } } p.life -= dt; if (p.type === 'leaf') p.x += Math.sin(p.life * 3 + p.rot) * 26 * dt; p.x += p.vx * dt; p.y += p.vy * dt; if (p.g) p.vy += p.g * dt; else { p.vx *= 1 - 3 * dt; p.vy *= 1 - 3 * dt; } if (p.vr) p.rot += p.vr * dt; }
   FX.parts = FX.parts.filter(p => p.life > 0);
   for (const n of FX.nums) { n.life -= dt; n.y += n.vy * dt; n.vy *= 1 - 2 * dt; }
   FX.nums = FX.nums.filter(n => n.life > 0);
@@ -1894,7 +2300,20 @@ function updateFX(dt) {
 function drawParticles() {
   for (const p of FX.parts) {
     const k = p.life / p.max;
-    if (p.type === 'spark') glow(ctx, p.x, p.y, p.size * (0.5 + k), p.color, k);
+    if (p.type === 'spark') {
+      const sp = Math.abs(p.vx) + Math.abs(p.vy);
+      if (sp > 120 && GFX.q > 0) {
+        ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.globalAlpha = k; ctx.strokeStyle = p.color; ctx.lineCap = 'round'; ctx.lineWidth = Math.max(1.3, p.size * 0.17);
+        ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(p.x - p.vx * 0.04, p.y - p.vy * 0.04); ctx.stroke(); ctx.restore();
+        glow(ctx, p.x, p.y, p.size * (0.3 + k * 0.5), p.color, k);
+      } else glow(ctx, p.x, p.y, p.size * (0.5 + k), p.color, k);
+    }
+    else if (p.type === 'chunk') {
+      ctx.save(); ctx.globalAlpha = Math.min(1, k * 4); ctx.translate(p.x, p.y); ctx.rotate(p.rot); const z = p.size;
+      ctx.fillStyle = p.color; ctx.beginPath(); ctx.moveTo(-z, -z * 0.55); ctx.lineTo(z * 0.75, -z * 0.8); ctx.lineTo(z, z * 0.45); ctx.lineTo(-z * 0.5, z * 0.7); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,0.16)'; ctx.beginPath(); ctx.moveTo(-z, -z * 0.55); ctx.lineTo(z * 0.75, -z * 0.8); ctx.lineTo(z * 0.2, -z * 0.1); ctx.closePath(); ctx.fill();
+      ctx.restore();
+    }
     else if (p.type === 'puff') { ctx.globalAlpha = k * 0.85; ctx.fillStyle = p.color; ctx.beginPath(); ctx.arc(p.x, p.y, p.size * (1.4 - k * 0.6), 0, TAU); ctx.fill(); ctx.globalAlpha = 1; }
     else if (p.type === 'confetti') { ctx.save(); ctx.globalAlpha = Math.min(1, k * 2); ctx.translate(p.x, p.y); ctx.rotate(p.rot); ctx.fillStyle = p.color; ctx.fillRect(-p.size / 2, -p.size / 4, p.size, p.size / 2); ctx.restore(); }
     else if (p.type === 'leaf') { ctx.save(); ctx.globalAlpha = Math.min(1, k * 2.5); ctx.translate(p.x, p.y); ctx.rotate(p.rot + Math.sin(p.life * 4) * 0.8); ctx.fillStyle = p.color; ell(ctx, 0, 0, 5, 2.6); ctx.fill(); ctx.restore(); }
@@ -1916,6 +2335,14 @@ function drawProjectile(p, t) {
   if (p.kind === 'q') {   // a lance of light (or of ink)
     const a = Math.atan2(p.vy, p.vx), core = team ? '#E8DDFF' : '#FFF6E0', col = team ? '#8A4CFF' : '#FFC56A';
     if (Math.random() < 0.9) part({ type: 'spark', x: p.x - Math.cos(a) * 20 + (Math.random() - 0.5) * 10, y: y - Math.sin(a) * 20 + (Math.random() - 0.5) * 10, vx: -p.vx * 0.06, vy: -p.vy * 0.06, life: 0.4, max: 0.4, size: 12, color: col });
+    const tr = p._tr || (p._tr = []); tr.push(p.x, y); if (tr.length > 32) tr.splice(0, 2);
+    if (tr.length >= 6 && GFX.q > 0) {   // a tapered ribbon of light behind the lance
+      ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.lineCap = 'round'; ctx.strokeStyle = col;
+      const n = tr.length / 2;
+      for (let i = 1; i < n; i++) { const k = i / n; ctx.globalAlpha = k * 0.5; ctx.lineWidth = 18 * k; ctx.beginPath(); ctx.moveTo(tr[i * 2 - 2], tr[i * 2 - 1]); ctx.lineTo(tr[i * 2], tr[i * 2 + 1]); ctx.stroke(); }
+      ctx.globalAlpha = 0.85; ctx.strokeStyle = core; ctx.lineWidth = 2.2; ctx.beginPath(); ctx.moveTo(tr[0], tr[1]); for (let i = 1; i < n; i++) ctx.lineTo(tr[i * 2], tr[i * 2 + 1]); ctx.stroke();
+      ctx.restore();
+    }
     glow(ctx, p.x, y, 110, col, 0.8); postGlow(ctx, p.x, y, 140, col, 0.7);
     ctx.save(); ctx.translate(p.x, y); ctx.rotate(a);
     ctx.fillStyle = lin(ctx, -70, 0, 18, 0, [[0, 'rgba(255,255,255,0)'], [0.7, col], [1, core]]);
@@ -2002,7 +2429,8 @@ function drawThreatRanges(t) {
 }
 function drawWorld(dt) {
   const cam = G.cam, t = G.time;
-  updateFX(dt);
+  updateGfx(dt);
+  updateFX(dt * GFX.ts);
   const sx = (Math.random() - 0.5) * FX.shake, sy = (Math.random() - 0.5) * FX.shake;
   ctx.fillStyle = COLORS.bg; ctx.fillRect(0, 0, view.w, view.h);
   ctx.save(); ctx.translate(sx, sy);
@@ -2010,7 +2438,12 @@ function drawWorld(dt) {
   drawInkLayer();
   ctx.translate(-cam.x, -cam.y);
   const pad = 260, onScreen = u => u.x + pad > cam.x && u.x - pad < cam.x + view.w && u.y + pad > cam.y && u.y - pad < cam.y + view.h + 60;
+  drawPondReflections(t, cam.x, cam.y, view.w, view.h);
   drawPondFx(t, cam.x, cam.y, view.w, view.h);
+  frameLights(t);
+  drawGrass(t, dt);
+  drawShadows();
+  drawDecals();
   for (const e of G.effects) if (e.type === 'ering' || e.type === 'mark' || e.type === 'streak') drawGroundEffect(e);
   const p = G.player, e = G.enemyHero;
   if (isActive(p)) {
@@ -2057,7 +2490,7 @@ function drawWorld(dt) {
     if (u.isStructure) top = drawStructure(u, t);
     else {
       const el = u.atkCd - u.atkT, pop = Math.max(0.05, easeBack((t - u._born) / 0.35));
-      top = drawCharacter(ctx, u.kind, u.team, u.x, u.y, u.r, { scale: (u.kind === 'hero' ? 1.35 : 1.2) * pop, face: u.face, id: u.id, moving: it.mv, atk: el >= 0 && el < 0.25 ? el / 0.25 : -1, flash: u.hitFlash > 0 ? u.hitFlash / 0.12 : 0, wave: u === p && it.mv < 0.1 && !u.order });
+      top = drawCharacter(ctx, u.kind, u.team, u.x, u.y, u.r, { scale: (u.kind === 'hero' ? 1.35 : 1.2) * pop, face: u.face, id: u.id, moving: it.mv, atk: el >= 0 && el < 0.25 ? el / 0.25 : -1, flash: u.hitFlash > 0 ? u.hitFlash / 0.12 : 0, wave: u === p && it.mv < 0.1 && !u.order, rim: u._rim });
     }
     if (u.alive && (u.kind === 'hero' || u.hp < u.maxHp - 0.5)) bars.push([u, top]);
   }
@@ -2074,6 +2507,9 @@ function drawWorld(dt) {
     glow(ctx, m.x, m.y, 9 + f * 8, regionT(m.x, m.y) > 0.6 ? '#9A6CFF' : '#D8F08A', 0.2 + f * 0.45);
   }
   drawClouds(t, cam.x, cam.y, view.w, view.h);
+  ctx.restore();
+  postFX(t, true);
+  ctx.save(); ctx.translate(sx, sy); ctx.translate(-cam.x, -cam.y);
   for (const [u, top] of bars) {
     const w = u.kind === 'base' ? 130 : u.kind === 'tower' ? 76 : u.kind === 'hero' ? 62 : 28;
     drawHpBar(u.x, top - 12, w, u.hp / u.maxHp, u.team, u.kind === 'hero');
@@ -2091,8 +2527,9 @@ function drawWorld(dt) {
 }
 function updateCamera(dt) {
   const p = G.player;
-  const tx = clamp(p.x - view.w / 2, 0, Math.max(0, CONFIG.map.w - view.w));
-  const ty = clamp(p.y - view.h / 2, 0, Math.max(0, CONFIG.map.h - view.h));
+  const lx = G.state === 'play' ? clamp(G.mouse.sx - view.w / 2, -view.w / 2, view.w / 2) * 0.07 : 0, ly = G.state === 'play' ? clamp(G.mouse.sy - view.h / 2, -view.h / 2, view.h / 2) * 0.07 : 0;
+  const tx = clamp(p.x + lx - view.w / 2, 0, Math.max(0, CONFIG.map.w - view.w));
+  const ty = clamp(p.y + ly - view.h / 2, 0, Math.max(0, CONFIG.map.h - view.h));
   const k = Math.min(1, dt * CONFIG.camera.lerp);
   G.cam.x += (tx - G.cam.x) * k; G.cam.y += (ty - G.cam.y) * k;
   G.mouse.x = G.mouse.sx + G.cam.x; G.mouse.y = G.mouse.sy + G.cam.y;
@@ -2265,7 +2702,7 @@ function drawHud(t) {
     { x: 16, y: cy, w: cardW, h: 72 }, { x: W / 2 - 140, y: H - 116, w: 280, h: 104 }];
   drawMinimap();
   drawEnemyArrow(t);
-  text(ctx, 'RIGHT CLICK  MOVE · ATTACK     Q W E  ABILITIES     F1 F2 F3  DEBUG', 18, 84, 8.5, 'rgba(239,232,218,0.45)', 'left', 'alphabetic', 500);
+  text(ctx, 'RIGHT CLICK  MOVE · ATTACK     Q W E  ABILITIES     F4  GRAPHICS', 18, 84, 8.5, 'rgba(239,232,218,0.45)', 'left', 'alphabetic', 500);
   flushPost();
   // warnings
   let warn = null;
@@ -2383,6 +2820,7 @@ function drawMenu(dt) {
   drawCharacter(ctx, 'melee', 1, cx + W * 0.42, gy + 30, 13, { t, id: 6, face: Math.PI, scale: s });
   drawCharacter(ctx, 'hero', 1, cx + W * 0.31, gy, 22, { t, id: 2, face: Math.PI, scale: s * 1.1, atk: (t % 2.6) < 0.4 ? (t % 2.6) / 0.4 : -1 });
   flushPost();
+  postFX(t, false);
   // controls
   const by = H * 0.4;
   button(cx - 120, by, 240, 52, 'ENTER THE NIGHT', () => { sfx('click'); newMatch(); }, { primary: true, size: 12 });
@@ -2407,6 +2845,7 @@ function render(dt) {
   updateCamera(dt);
   drawWorld(dt);
   drawHud(G.time);
+  drawGfxToast();
   if (G.state === 'end') drawEnd(dt);
 }
 
@@ -2605,7 +3044,8 @@ window.addEventListener('keydown', e => {
   audioInit();
   const k = e.key;
   if (e.code === 'KeyM') setMuted(!AUDIO.muted);
-  if (k === 'F1' || k === 'F2' || k === 'F3') e.preventDefault();
+  if (k === 'F1' || k === 'F2' || k === 'F3' || k === 'F4') e.preventDefault();
+  if (k === 'F4') setGfx((GFX.q + 2) % 3, true);
   if (G.state === 'play') {
     if (k === 'F1') { const b = G.units.find(u => u.kind === 'base' && u.team === 1); b.hp = b.maxHp * 0.1; G.debugUnshield = true; }
     if (k === 'F2' && !G.player.dead) killUnit(G.player, null);
@@ -2631,9 +3071,12 @@ function frame(now) {
   requestAnimationFrame(frame);           // schedule first: an exception can never stop the loop
   const dt = Math.min(0.1, (now - lastT) / 1000); lastT = now;
   try {
+    gfxWatch(dt);
+    if (GFX.slowT > 0) GFX.slowT -= dt;
+    GFX.ts = GFX.slowT > 0 ? GFX.slowK + (1 - GFX.slowK) * Math.max(0, 1 - GFX.slowT / 0.25) * (GFX.slowT < 0.25 ? 1 : 0) : 1;
     if (G.hitStop > 0) G.hitStop -= dt;
     else if (G.state === 'play') {
-      const total = dt * (G.fast ? CONFIG.sim.fastMul : 1);
+      const total = dt * (G.fast ? CONFIG.sim.fastMul : 1) * GFX.ts;
       const steps = Math.max(1, Math.ceil(total / CONFIG.sim.maxStep)), h = total / steps;
       for (let i = 0; i < steps && G.state === 'play'; i++) update(h);
     }
@@ -2647,6 +3090,8 @@ buildCharacterSprites();
 buildStructureSprites();
 buildTreeSprites();
 buildMapCanvas();
+bakeLanternShadows();
+buildGrass();
 bakeMapSmall();
 buildMinimap();
 buildInk();

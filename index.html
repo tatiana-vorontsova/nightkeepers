@@ -33,16 +33,18 @@ const CONFIG = {
     ranged: { hp: 130, dmg: 18, range: 220, atkCd: 1.3, speed: 150, radius: 12, aggro: 330, projSpeed: 700 },
     perWave: { melee: 4, ranged: 2 }, spacing: 30, retarget: 0.4, heroPenalty: 160,
   },
-  tower: { hp: 1100, dmg: 75, range: 400, atkCd: 1.0, radius: 34, projSpeed: 850 },
-  base:  { hp: 2600, dmg: 110, range: 460, atkCd: 0.9, radius: 70, projSpeed: 900 },
+  tower: { hp: 1100, dmg: 75, heroDmg: 55, range: 400, atkCd: 1.0, radius: 34, projSpeed: 850 },
+  base:  { hp: 2600, dmg: 110, heroDmg: 90, range: 460, atkCd: 0.9, radius: 70, projSpeed: 900 },
+  player: { hpMul: 1.3, oocRegen: 20, oocDelay: 4, recallTime: 2.5, lowHp: 0.35 },   // player-only helpers
+  hints: { enabled: true, show: 5.5 },
   abilities: {
     Q: { cd: 5, range: 760, speed: 1150, dmg: 95, radius: 16 },               // skillshot
     W: { cd: 8, distance: 330, duration: 0.18, dmg: 45, hitRadius: 34 },      // dash
     E: { cd: 7, radius: 230, dmg: 80 },                                       // AoE around hero
   },
   ai: {
-    think: 0.15, retreatHp: 0.3, healedHp: 0.95, fightRange: 650, farmRange: 480, pushRange: 700,
-    fightHpRatio: 0.85, diveHp: 0.22, laneRethink: 12, frontOffset: 110, aimError: 26, lead: 0.8, eMinMinions: 3,
+    think: 0.15, retreatHp: 0.3, healedHp: 0.95, fightRange: 560, farmRange: 480, pushRange: 700,
+    fightHpRatio: 1.05, diveHp: 0.12, laneRethink: 12, frontOffset: 110, aimError: 48, lead: 0.6, eMinMinions: 3,
   },
   poster: { w: 1200, h: 1800, printTime: 1.5, trailEvery: 0.12, trailAlpha: 0.35, splatAlpha: 0.4, date: '13.12.2026 TALLINN' },
   sim: { maxStep: 1 / 30, fastMul: 3, repath: 0.5, pathIterLimit: 9000 },
@@ -233,6 +235,7 @@ function makeUnit(kind, team, x, y) {
   else if (kind === 'base') st = CONFIG.base;
   u.hp = u.maxHp = st.hp; u.dmg = st.dmg; u.range = st.range; u.atkCd = st.atkCd;
   u.speed = st.speed || 0; u.r = st.radius; u.projSpeed = st.projSpeed || 0; u.aggro = st.aggro || 0;
+  u.heroDmg = st.heroDmg || u.dmg;
   return u;
 }
 const isActive = u => !!u && u.alive && !u.dead;
@@ -258,6 +261,7 @@ function newMatch() {
   G.poster = null;
   G.time = 0; G.units = []; G.projectiles = []; G.effects = [];
   G.waveT = CONFIG.match.waveInterval - CONFIG.match.firstWaveAt;
+  G.hints = { queue: [], cur: null, t: 0, seen: {} };
   G.result = null; G.debugUnshield = false;
   G.stats = { kills: 0, deaths: 0, towersDestroyed: [0, 0] };
   for (let team = 0; team < 2; team++) {
@@ -272,7 +276,8 @@ function newMatch() {
     }
     const sp = spawnPoint(team);
     const h = makeUnit('hero', team, sp.x, sp.y);
-    h.order = null; h.isPlayer = team === 0; h.cd = { Q: 0, W: 0, E: 0 }; h.dash = null;
+    h.order = null; h.isPlayer = team === 0; h.cd = { Q: 0, W: 0, E: 0 }; h.dash = null; h.recall = null;
+    if (h.isPlayer) { h.maxHp = h.hp = Math.round(h.maxHp * CONFIG.player.hpMul); }
     h.state = 'lane'; h.lane = null; h.vx = 0; h.vy = 0;
     G.units.push(h);
     if (team === 0) G.player = h; else G.enemyHero = h;
@@ -309,7 +314,8 @@ function dealDamage(src, tgt, amt, kind) {
 function killUnit(u, killer) {
   u.hp = 0;
   if (u.kind === 'hero') {
-    u.dead = true; u.respawnT = CONFIG.match.respawnTime; u.path = null; u.order = null; u.target = null;
+    u.dead = true; u.respawnT = CONFIG.match.respawnTime; u.path = null; u.order = null; u.target = null; u.recall = null;
+    u.killedBy = killer ? killer.kind : null;
     if (u.team === 0) G.stats.deaths++; else G.stats.kills++;
   } else {
     u.alive = false;
@@ -321,10 +327,11 @@ function killUnit(u, killer) {
 function performAttack(u, t) {
   u.atkT = u.atkCd;
   u.face = Math.atan2(t.y - u.y, t.x - u.x);
+  const dmg = t.kind === 'hero' ? u.heroDmg : u.dmg;
   if (u.projSpeed > 0) {
-    G.projectiles.push({ kind: 'basic', x: u.x, y: u.y, team: u.team, src: u, target: t, dmg: u.dmg, speed: u.projSpeed, style: u.kind });
+    G.projectiles.push({ kind: 'basic', x: u.x, y: u.y, team: u.team, src: u, target: t, dmg, speed: u.projSpeed, style: u.kind });
   } else {
-    dealDamage(u, t, u.dmg, 'basic');
+    dealDamage(u, t, dmg, 'basic');
     G.effects.push({ type: 'slash', x: t.x, y: t.y, team: u.team, t: 0, dur: 0.15 });
   }
 }
@@ -492,17 +499,32 @@ function updateHeroCommon(h, dt) {
     if (h.respawnT <= 0) {
       const sp = spawnPoint(h.team);
       h.x = sp.x; h.y = sp.y; h.hp = h.maxHp; h.dead = false; h.order = null; h.target = null; h.path = null; h.aggroT = 0;
-      h.dash = null; h.state = 'lane'; h.lane = null; h.lx = h.x; h.ly = h.y;
+      h.dash = null; h.state = 'lane'; h.lane = null; h.lx = h.x; h.ly = h.y; h.recall = null;
     }
     return false;
   }
   for (const k in h.cd) if (h.cd[k] > 0) h.cd[k] -= dt;
   h.vx = (h.x - (h.lx ?? h.x)) / dt; h.vy = (h.y - (h.ly ?? h.y)) / dt; h.lx = h.x; h.ly = h.y;
-  h.hp = Math.min(h.maxHp, h.hp + CONFIG.hero.regen * dt);
+  let regen = CONFIG.hero.regen;
+  if (h.isPlayer && G.time - (h.lastHurtT ?? -99) > CONFIG.player.oocDelay) regen += CONFIG.player.oocRegen;  // out of combat
+  h.hp = Math.min(h.maxHp, h.hp + regen * dt);
   if (h.dash) { updateDash(h, dt); return false; }
   return true;
 }
+function startRecall(h) {
+  if (h.dead || h.recall) return;
+  h.order = null; h.path = null;
+  h.recall = { t: CONFIG.player.recallTime, start: G.time };
+}
 function updatePlayer(h, dt) {
+  if (h.recall) {
+    if ((h.lastHurtT ?? -99) > h.recall.start) { h.recall = null; showHint('recallHit', 'RECALL INTERRUPTED BY DAMAGE — GET SAFE FIRST'); }
+    else {
+      h.recall.t -= dt;
+      if (h.recall.t <= 0) { const sp = spawnPoint(h.team); h.x = sp.x; h.y = sp.y; h.lx = h.x; h.ly = h.y; h.recall = null; h.path = null; }
+      return;
+    }
+  }
   const o = h.order;
   if (o && o.type === 'attack') {
     if (!canDamage(h, o.target)) h.order = null;
@@ -513,6 +535,40 @@ function updatePlayer(h, dt) {
   const t = nearestEnemy(h, h.range, v => v.kind !== 'hero') || nearestEnemy(h, h.range);
   if (t && h.atkT <= 0) performAttack(h, t);
 }
+/* ---------- PLAYER GUIDANCE: hints, threats ---------- */
+const TIMED_HINTS = [
+  [0.5, 'RIGHT-CLICK THE GROUND TO MOVE · RIGHT-CLICK AN ENEMY TO ATTACK'],
+  [7, 'GO DOWN A LANE TOGETHER WITH YOUR PINK MINIONS'],
+  [16, 'Q SHOOTS TOWARD THE CURSOR · W DASHES · E HITS EVERYTHING AROUND YOU'],
+  [30, 'STAY BEHIND YOUR MINIONS — TOWERS SHOOT MINIONS FIRST'],
+  [48, 'KILL BOTH ENEMY TOWERS IN ONE LANE TO UNSHIELD THE ENEMY BASE'],
+  [70, 'HURT? PRESS B TO RECALL HOME — YOUR BASE HEALS YOU FAST'],
+];
+function showHint(id, text) {
+  const H = G.hints;
+  if (!CONFIG.hints.enabled || H.seen[id]) return;
+  H.seen[id] = true;
+  if (id[0] === 't') H.queue.push(text);                       // tutorial: wait in line
+  else { if (H.cur) H.queue.unshift(H.cur); H.cur = text; H.t = CONFIG.hints.show; }   // situational: show now
+}
+// enemy structures currently shooting the player
+const structuresShooting = h => G.units.filter(s => s.isStructure && s.alive && s.team !== h.team && s.target === h);
+function updateGuidance(dt) {
+  const H = G.hints, p = G.player;
+  for (const [t, text] of TIMED_HINTS) if (G.time >= t) showHint('t' + t, text);
+  if (isActive(p)) {
+    for (const s of G.units) {
+      if (!s.isStructure || !s.alive || s.team === p.team) continue;
+      if (dist(p, s) < s.range + 60 && !towerTanked(s, p.team)) showHint('naked', 'NO PINK MINIONS NEAR THIS TOWER — IT WILL SHOOT YOU. BACK OFF!');
+    }
+    if (p.hp < p.maxHp * CONFIG.player.lowHp) showHint('low', 'LOW HP: PRESS B TO RECALL, OR WALK BACK TO YOUR BASE TO HEAL');
+    if (p.aggroT > 0 && structuresShooting(p).length) showHint('aggro', 'HITTING THE ENEMY HERO UNDER ITS TOWER MAKES THE TOWER TARGET YOU');
+  }
+  if (!isShielded(baseOf(1))) showHint('unshield', 'THE ENEMY BASE IS UNSHIELDED — PUSH IT!');
+  if (H.cur) { H.t -= dt; if (H.t <= 0) H.cur = null; }
+  if (!H.cur && H.queue.length) { H.cur = H.queue.shift(); H.t = CONFIG.hints.show; }
+}
+
 /* ---------- ABILITIES (shared by player and AI) ---------- */
 function abilityFx(type, x, y, team, extra) {
   if (type === 'Q') G.effects.push({ type: 'qhit', x, y, team, t: 0, dur: 0.45 });
@@ -771,6 +827,7 @@ function update(dt) {
   }
   updateProjectiles(dt);
   inkTick(dt);
+  updateGuidance(dt);
   for (const e of G.effects) e.t += dt;
   G.effects = G.effects.filter(e => e.t < e.dur);
   separate();
@@ -1019,6 +1076,32 @@ function drawEffect(e) {
     ctx.globalAlpha = 1 - k; stampX(ctx, e.x, e.y, 9 * (1 - k * 0.5), 3, e.attack ? col : ink); ctx.globalAlpha = 1;
   }
 }
+function drawThreatRanges() {
+  const p = G.player;
+  if (!isActive(p)) return;
+  ctx.save(); ctx.globalCompositeOperation = 'multiply';
+  for (const s of G.units) {
+    if (!s.isStructure || !s.alive || s.team === p.team) continue;
+    const d = dist(p, s);
+    if (d > s.range + 380) continue;
+    const shooting = s.target === p;
+    ctx.strokeStyle = shooting ? COLORS.ink : COLORS.team[s.team];
+    ctx.globalAlpha = shooting ? 0.9 : clamp(1 - (d - s.range) / 380, 0.25, 0.8);
+    ctx.lineWidth = shooting ? 6 : 3;
+    ctx.setLineDash(shooting ? [] : [14, 10]);
+    ctx.beginPath(); ctx.arc(s.x, s.y, s.range, 0, TAU); ctx.stroke();
+    if (shooting) {   // aim line tower -> player
+      ctx.setLineDash([6, 6]); ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.moveTo(s.x, s.y); ctx.lineTo(p.x, p.y); ctx.stroke();
+    }
+  }
+  ctx.restore();
+  if (p.recall) {
+    const k = 1 - p.recall.t / CONFIG.player.recallTime;
+    ctx.save(); ctx.strokeStyle = COLORS.team[0]; ctx.lineWidth = 6;
+    ctx.beginPath(); ctx.arc(p.x, p.y, p.r + 18, -Math.PI / 2, -Math.PI / 2 + TAU * k); ctx.stroke(); ctx.restore();
+  }
+}
 function drawWorld() {
   const cam = G.cam;
   ctx.drawImage(mapCanvas, cam.x, cam.y, view.w, view.h, 0, 0, view.w, view.h);
@@ -1027,6 +1110,7 @@ function drawWorld() {
   const onScreen = u => u.x + 140 > cam.x && u.x - 140 < cam.x + view.w && u.y + 140 > cam.y && u.y - 140 < cam.y + view.h;
   const order = { base: 0, tower: 1, melee: 2, ranged: 2, hero: 3 };
   const vis = G.units.filter(u => onScreen(u) && !(u.kind === 'hero' && u.dead)).sort((a, b) => order[a.kind] - order[b.kind]);
+  drawThreatRanges();
   for (const u of vis) drawUnit(u);
   ctx.globalCompositeOperation = 'multiply';
   for (const p of G.projectiles) drawProjectile(p);
@@ -1130,12 +1214,57 @@ function drawHud() {
   drawAbilityBox(x0, y0, size, 'Q', 'SKILLSHOT', p.cd.Q, A.Q.cd, p.dead);
   drawAbilityBox(x0 + size + gap, y0, size, 'W', 'DASH', p.cd.W, A.W.cd, p.dead);
   drawAbilityBox(x0 + (size + gap) * 2, y0, size, 'E', 'BURST', p.cd.E, A.E.cd, p.dead);
+  UI.hudRects = [{ x: 0, y: 0, w: W, h: 72 }, { x: x0 - 10, y: y0 - 50, w: total + 20, h: size + 80 }];
   drawMinimap();
-  monoText('RMB MOVE / ATTACK · Q W E ABILITIES · F1 F2 F3 DEBUG', 18, 76, 11, COLORS.ink);
-  if (p.dead) {
-    ctx.fillStyle = COLORS.ink; ctx.fillRect(0, view.h / 2 - 60, W, 120);
-    bigText('YOU DIED — RESPAWN IN ' + Math.ceil(p.respawnT), W / 2, view.h / 2 + 22, 64, COLORS.paper, 'center');
+  monoText('RMB MOVE / ATTACK · Q W E ABILITIES · B RECALL · F1 F2 F3 DEBUG', 18, 76, 11, COLORS.ink);
+  drawEnemyArrow();
+  // warnings (most urgent first)
+  let warn = null;
+  if (!p.dead && structuresShooting(p).length) warn = ['TOWER IS SHOOTING YOU — BACK OFF', COLORS.team[1]];
+  else if (!p.dead && p.recall) warn = ['RECALLING… ' + p.recall.t.toFixed(1), COLORS.team[0]];
+  else if (!p.dead && p.hp < p.maxHp * CONFIG.player.lowHp) warn = ['LOW HP — PRESS B TO RECALL', COLORS.team[0]];
+  if (warn) {
+    ctx.font = `30px ${FONT_BIG}`; const tw = ctx.measureText(warn[0]).width + 40;
+    ctx.fillStyle = warn[1]; ctx.fillRect(W / 2 - tw / 2, y0 - 100, tw, 42);
+    ctx.strokeStyle = COLORS.ink; ctx.lineWidth = 4; ctx.strokeRect(W / 2 - tw / 2, y0 - 100, tw, 42);
+    bigText(warn[0], W / 2, y0 - 78, 30, COLORS.paper, 'center', 'middle');
   }
+  // tutorial hint
+  const H = G.hints;
+  if (H && H.cur && !p.dead) {
+    ctx.font = `bold 15px ${FONT_MONO}`; const tw = Math.min(W - 40, ctx.measureText(H.cur).width + 40);
+    ctx.fillStyle = COLORS.paper; ctx.fillRect(W / 2 - tw / 2, 102, tw, 40);
+    ctx.strokeStyle = COLORS.ink; ctx.lineWidth = 4; ctx.strokeRect(W / 2 - tw / 2, 102, tw, 40);
+    ctx.fillStyle = COLORS.team[0]; ctx.fillRect(W / 2 - tw / 2, 102, 10, 40);
+    monoText(H.cur, W / 2 + 5, 123, 15, COLORS.ink, 'center', 'middle');
+  }
+  if (p.dead) {
+    const why = {
+      tower: ['KILLED BY AN ENEMY TOWER', 'LET YOUR MINIONS WALK IN FIRST — TOWERS SHOOT MINIONS BEFORE YOU'],
+      base: ['KILLED BY THE ENEMY BASE', 'THE BASE HITS HARDER THAN TOWERS — PUSH IN WITH A FULL MINION WAVE'],
+      hero: ['KILLED BY THE BLUE HERO', 'FIGHT WHEN YOUR HP IS HIGHER · LAND Q, THEN E UP CLOSE · W TO ESCAPE'],
+      melee: ['KILLED BY MINIONS', 'STAY BEHIND YOUR OWN WAVE · E CLEARS GROUPS OF MINIONS'],
+      ranged: ['KILLED BY MINIONS', 'STAY BEHIND YOUR OWN WAVE · E CLEARS GROUPS OF MINIONS'],
+    }[p.killedBy] || ['YOU DIED', 'DEBUG KILL (F2)'];
+    ctx.fillStyle = COLORS.ink; ctx.fillRect(0, view.h / 2 - 80, W, 160);
+    bigText(why[0], W / 2, view.h / 2 + 4, 60, COLORS.paper, 'center');
+    monoText('TIP: ' + why[1], W / 2, view.h / 2 + 36, 14, COLORS.team[0], 'center');
+    monoText('RESPAWN IN ' + Math.ceil(p.respawnT), W / 2, view.h / 2 + 62, 14, COLORS.paper, 'center');
+  }
+}
+function drawEnemyArrow() {
+  const e = G.enemyHero, p = G.player;
+  if (!isActive(e) || !isActive(p)) return;
+  const sx = e.x - G.cam.x, sy = e.y - G.cam.y, m = 60;
+  if (sx > 0 && sx < view.w && sy > 72 && sy < view.h) return;      // already visible
+  const d = dist(e, p);
+  if (d > 1600) return;
+  const cx = view.w / 2, cy = view.h / 2, a = Math.atan2(sy - cy, sx - cx);
+  const ax = clamp(cx + Math.cos(a) * view.w, m, view.w - m), ay = clamp(cy + Math.sin(a) * view.h, m + 70, view.h - m);
+  ctx.save(); ctx.translate(ax, ay); ctx.rotate(a);
+  ctx.fillStyle = COLORS.team[1]; ctx.beginPath(); ctx.moveTo(22, 0); ctx.lineTo(-12, -16); ctx.lineTo(-12, 16); ctx.closePath(); ctx.fill();
+  ctx.strokeStyle = COLORS.ink; ctx.lineWidth = 3; ctx.stroke(); ctx.restore();
+  monoText('ENEMY ' + Math.round(d / 10) + 'm', ax, ay + 32, 11, COLORS.ink, 'center');
 }
 function drawMenuBackground() {
   // faded, procedurally generated example poster
@@ -1153,7 +1282,7 @@ function drawMenu() {
   ctx.fillStyle = COLORS.ink; ctx.fillRect(cx - 230, H * 0.3 + titleSize * 0.9 + 22, 460, 8);
   monoText('THREE LANES · TWO INKS · FIVE MINUTES', cx, H * 0.3 + titleSize * 0.9 + 52, 13, COLORS.ink, 'center');
   button(cx - 120, H * 0.3 + titleSize * 0.9 + 76, 240, 70, 'PLAY', () => newMatch(), 44);
-  const lines = ['RIGHT CLICK  MOVE / ATTACK', 'Q  SKILLSHOT TOWARD CURSOR', 'W  DASH TOWARD CURSOR', 'E  BURST AROUND YOU', 'DESTROY BOTH TOWERS OF A LANE TO UNSHIELD THE BASE'];
+  const lines = ['RIGHT CLICK  MOVE / ATTACK', 'Q  SKILLSHOT TOWARD CURSOR', 'W  DASH TOWARD CURSOR', 'E  BURST AROUND YOU', 'B  RECALL TO BASE (HEALS YOU)', 'DESTROY BOTH TOWERS OF A LANE TO UNSHIELD THE BASE'];
   lines.forEach((l, i) => monoText(l, cx, H * 0.3 + titleSize * 0.9 + 180 + i * 18, 12, COLORS.ink, 'center'));
 }
 function drawEnd(dt) { if (G.poster) drawPosterEnd(dt); }
@@ -1390,6 +1519,7 @@ canvas.addEventListener('mousedown', e => {
     commandAt((e.clientX - mm.x) * k, (e.clientY - mm.y) * k, true);
     return;
   }
+  for (const r of UI.hudRects || []) if (e.clientX >= r.x && e.clientX <= r.x + r.w && e.clientY >= r.y && e.clientY <= r.y + r.h) return;
   if (e.button === 2 || e.button === 0) commandAt(e.clientX + G.cam.x, e.clientY + G.cam.y);
 });
 function commandAt(x, y, moveOnly) {
@@ -1401,6 +1531,7 @@ function commandAt(x, y, moveOnly) {
     const d = Math.hypot(u.x - x, u.y - y);
     if (d < u.r + CONFIG.hero.clickPad && d < bd) { bd = d; best = u; }
   }
+  p.recall = null;
   if (best) { p.order = { type: 'attack', target: best }; G.effects.push({ type: 'mark', x: best.x, y: best.y, team: 0, attack: true, t: 0, dur: 0.35 }); }
   else { const s = snapToOpen(x, y); p.order = { type: 'move', x: s.x, y: s.y }; G.effects.push({ type: 'mark', x: s.x, y: s.y, team: 0, t: 0, dur: 0.35 }); }
   p.path = null;
@@ -1412,14 +1543,16 @@ window.addEventListener('keydown', e => {
     if (k === 'F1') { const b = G.units.find(u => u.kind === 'base' && u.team === 1); b.hp = b.maxHp * 0.1; G.debugUnshield = true; }
     if (k === 'F2' && !G.player.dead) killUnit(G.player, null);
     if (k === 'F3') G.fast = !G.fast;
-    const p = G.player, kl = k.toLowerCase();
+    // e.code = physical key, so Q/W/E/B work with any keyboard layout (e.g. Russian)
+    const p = G.player, c = e.code;
     if (!e.repeat && !p.dead) {
-      if (kl === 'q') castQ(p, G.mouse.x, G.mouse.y);
-      if (kl === 'w') castW(p, G.mouse.x, G.mouse.y);
-      if (kl === 'e') castE(p);
+      if (c === 'KeyQ' && castQ(p, G.mouse.x, G.mouse.y)) p.recall = null;
+      if (c === 'KeyW' && castW(p, G.mouse.x, G.mouse.y)) p.recall = null;
+      if (c === 'KeyE' && castE(p)) p.recall = null;
+      if (c === 'KeyB') startRecall(p);
     }
   }
-  if ((k === 'r' || k === 'R') && G.state === 'end') newMatch();
+  if (e.code === 'KeyR' && G.state === 'end') newMatch();
   if ((k === 'Enter' || k === ' ') && G.state === 'menu') newMatch();
 });
 

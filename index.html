@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Ink Arena</title>
+<title>Nightkeepers</title>
 <meta name="claude:search" content="A small single-player MOBA in the browser: guide a hooded lantern-bearer down three lanes at night, push towers with your minions and break the enemy keep before five minutes run out. Dark fairy-tale look with dynamic lantern lighting, glowing eyes and synthesised sound. Each match ends by printing a poster of the battle.">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
@@ -2914,8 +2914,8 @@ function drawEnemyArrow(t) {
   ctx.font = mono(10, 500); ctx.fillStyle = COLORS.text; ctx.textAlign = 'center'; ctx.fillText(Math.round(d / 10) + 'm', ax, ay + 36);
 }
 /* ---------- QR to the public build (menu corner), precomputed: version 4-M ---------- */
-const QR_URL = 'tatiana-vorontsova.github.io/ink-arena';
-const QR_ROWS = '1fd0db27f 105f95f41 17491945d 17555355d 17434995d 104cc7941 1fd55557f 1749300 16eb5e84b 1c8313a6d ef7583b9 1f90e50eb 16d2263b8 15251c126 67378474 16a6d3ffc 3f2a7adc 1fae69f5b 6e68576 df3793 14ffe758c 191c6c241 f5d47f3 b08960a9 177aa95f3 126e51a 1fd6c3750 105fa3b1c 17428b3f4 17550762f 17570a568 104f3a3b9 1fd33ca14'.split(' ');
+const QR_URL = 'tatiana-vorontsova.github.io/nightkeepers';
+const QR_ROWS = '1fd088c7f 1056d7441 1757f195d 174e7795d 175c3845d 10437aa41 1fd55557f 7f4000 13fc58197 1f97ea61c 6f2b0a1d 394a77a5 37ba9163 1832c72a8 13d12ec60 34113ad 24aa11f8 1115ef4d5 9f6bfb6d 4aff141d 18e756128 1a0949a30 12cc40fd7 120aab225 1d53d03fb 1a68714 1fdceb754 105c5e71d 1756bb7f0 17561e1a3 1746a23b3 1042c52b7 1fd0fa3b0'.split(' ');
 let qrCanvas = null, qrCanvasM = 0;
 function qrSprite(m) {
   if (qrCanvas && qrCanvasM === m) return qrCanvas;
@@ -2930,7 +2930,7 @@ function qrSprite(m) {
   qrCanvas = c; qrCanvasM = m; return c;
 }
 function drawMenuQR(W, H) {
-  if (W < 820 || H < 520) return;
+  if (W < 1100 || H < 520) return;
   const m = clamp(Math.floor(H / 150), 3, 7), img = qrSprite(m), sz = img.width;
   ctx.save(); ctx.font = mono(9.5, 500);
   const pad = 14, cw = Math.max(sz + pad * 2, ctx.measureText(QR_URL).width + 28), ch = sz + pad * 2 + 44, x = W - cw - 28, y = 28, qx = x + (cw - sz) / 2;
@@ -2950,15 +2950,17 @@ function drawMenu(dt) {
   ctx.fillStyle = rad(ctx, cx, H * 0.45, H * 0.1, cx, H * 0.45, Math.max(W, H) * 0.75, [[0, 'rgba(6,7,16,0.62)'], [1, 'rgba(4,4,10,0.94)']]); ctx.fillRect(0, 0, W, H);
   FX.post.length = 0;
   // title
-  const ts = Math.min(W / 6.2, H / 5.2, 150), ty = H * 0.25;
+  let ts = Math.min(W / 7.4, H / 5.2, 150); const ty = H * 0.25;
   ctx.save(); ctx.textBaseline = 'alphabetic';
-  ctx.font = serif(ts, true); const w1 = ctx.measureText('Ink ').width; ctx.font = serif(ts); const w2 = ctx.measureText('Arena').width;
+  ctx.font = serif(ts, true); let w1 = ctx.measureText('Night').width; ctx.font = serif(ts); let w2 = ctx.measureText('keepers').width;
+  const maxW = W >= 1100 ? W - 620 : W * 0.9;   // keep clear of the QR card
+  if (w1 + w2 > maxW) { const k = maxW / (w1 + w2); ts *= k; w1 *= k; w2 *= k; }
   const x0 = cx - (w1 + w2) / 2;
   ctx.shadowColor = 'rgba(232,180,90,0.5)'; ctx.shadowBlur = 40;
-  ctx.font = serif(ts, true); ctx.fillStyle = COLORS.gold; ctx.textAlign = 'left'; ctx.fillText('Ink', x0, ty);
-  ctx.shadowColor = 'rgba(0,0,0,0.6)'; ctx.font = serif(ts); ctx.fillStyle = '#F4ECDD'; ctx.fillText('Arena', x0 + w1, ty);
+  ctx.font = serif(ts, true); ctx.fillStyle = COLORS.gold; ctx.textAlign = 'left'; ctx.fillText('Night', x0, ty);
+  ctx.shadowColor = 'rgba(0,0,0,0.6)'; ctx.font = serif(ts); ctx.fillStyle = '#F4ECDD'; ctx.fillText('keepers', x0 + w1, ty);
   ctx.restore();
-  text(ctx, 'KEEPERS OF THE LAST LIGHT', cx, ty + 40, 11, COLORS.textSoft, 'center', 'alphabetic', 500);
+  text(ctx, 'HOLD THE LIGHT UNTIL DAWN', cx, ty + 40, 11, COLORS.textSoft, 'center', 'alphabetic', 500);
   ctx.strokeStyle = COLORS.line; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(cx - 260, ty + 36); ctx.lineTo(cx - 150, ty + 36); ctx.moveTo(cx + 150, ty + 36); ctx.lineTo(cx + 260, ty + 36); ctx.stroke();
   // cast, lit from below
   const gy = H * 0.8, s = Math.min(W, H) / 260;
@@ -3067,8 +3069,8 @@ function buildPoster(d) {
   c.fillStyle = rad(c, W / 2, 700, 100, W / 2, 700, 900, [[0, win ? 'rgba(232,180,90,0.16)' : 'rgba(138,92,240,0.16)'], [1, 'rgba(0,0,0,0)']]); c.fillRect(0, 0, W, H);
   const M = 70;
   // header
-  c.font = serif(44, true); c.fillStyle = accent; c.textAlign = 'left'; c.textBaseline = 'alphabetic'; c.fillText('Ink', M, 92);
-  const iw = c.measureText('Ink ').width; c.font = serif(44); c.fillStyle = '#F4ECDD'; c.fillText('Arena', M + iw, 92);
+  c.font = serif(44, true); c.fillStyle = accent; c.textAlign = 'left'; c.textBaseline = 'alphabetic'; c.fillText('Night', M, 92);
+  const iw = c.measureText('Night').width; c.font = serif(44); c.fillStyle = '#F4ECDD'; c.fillText('keepers', M + iw, 92);
   text(c, `${(d.diff || '').toUpperCase()}  ·  MATCH Nº ${String(d.serial).padStart(4, '0')}`, W - M, 86, 17, 'rgba(239,232,218,0.6)', 'right', 'alphabetic', 500);
   c.strokeStyle = 'rgba(232,194,122,0.35)'; c.lineWidth = 1.5; c.beginPath(); c.moveTo(M, 116); c.lineTo(W - M, 116); c.stroke();
   // the map + everything the match painted
@@ -3118,7 +3120,7 @@ let DL;
 try { if (window.claude && typeof window.claude.use === 'function') window.claude.use('downloads').then(d => { DL = d; }, () => { DL = null; }); } catch (e) {}
 function savePoster() {
   if (!G.poster) return;
-  const name = `ink-arena-${G.result}-${fmtTime(G.endTime).replace(':', '')}.png`;
+  const name = `nightkeepers-${G.result}-${fmtTime(G.endTime).replace(':', '')}.png`;
   G.poster.canvas.toBlob(blob => {
     if (!blob) return;
     if (DL) { DL.save({ filename: name, data: blob }).catch(() => {}); return; }

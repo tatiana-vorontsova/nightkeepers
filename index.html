@@ -5,7 +5,7 @@
 <title>INK ARENA</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
-  html, body { margin: 0; height: 100%; overflow: hidden; background: #F2EEE3; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #2E5A4A; }
   canvas { display: block; cursor: crosshair; }
 </style>
 </head>
@@ -864,19 +864,18 @@ function endMatch(result) {
 }
 
 /* =====================================================================
-   RENDER — soft watercolour: colours, brushes, sprites, drawing helpers
+   RENDER — "Cute heroes vs. the Gloom": glossy toy look
+   (colours, drawing helpers, characters, map, effects, HUD, poster)
    ===================================================================== */
 const COLORS = {
-  paper: '#F8F4EC', ink: '#2F2B3A', inkSoft: 'rgba(47,43,58,0.6)', inkFaint: 'rgba(47,43,58,0.16)',
-  team: ['#E0487A', '#3B63D1'],                 // rose madder / ultramarine
-  teamLight: ['#F3A7BE', '#A8BDF0'],
-  inkWash: '#6E6880',                           // neutral grey-violet "ink" pigment
-  terrain: ['#86BFCB', '#86BFCB', '#9EC3E3', '#9EC3E3', '#B4A7D8', '#7FB3B9', '#F1B8C8'],
-  terrainRim: '#5F98A8', paperWarm: '#F1E2C6',
+  ink: '#2B2D42', inkSoft: 'rgba(43,45,66,0.62)', inkFaint: 'rgba(43,45,66,0.16)', white: '#FFFFFF',
+  team: ['#FFB81E', '#7E4CF2'], teamDark: ['#D97A00', '#43239A'], teamLight: ['#FFE07A', '#C7B2FF'],
+  danger: '#FF4D6D', good: '#3DDC97', paper: '#FFF8EC', bg: '#2E5A4A',
+  sand: '#F2DDB0', sandDark: '#E3C58E', grass: '#9FDCA8', grassLight: '#C2EDB8', cliff: '#4E9B73', cliffDark: '#3B7F5D',
 };
-const FONT_SERIF = 'Didot, "Bodoni 72", "Bodoni MT", "Playfair Display", Georgia, serif';
-const FONT_SANS = '"Avenir Next", Avenir, "Helvetica Neue", Helvetica, Arial, sans-serif';
-const ART = { grainAlpha: 0.5, spriteScale: 2, variants: 3, mapRes: 0.25 };
+const FONT = '"SF Pro Rounded", ui-rounded, "Arial Rounded MT Bold", "Nunito", "Avenir Next", system-ui, sans-serif';
+const font = (size, weight = 800) => `${weight} ${size}px ${FONT}`;
+const NAMES = ['Sunny', 'Gloom'];
 
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
@@ -889,338 +888,645 @@ function resize() {
 }
 window.addEventListener('resize', resize);
 function mulberry(seed) { return () => { seed |= 0; seed = (seed + 0x6D2B79F5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
-function makeCanvas(w, h) { const c = document.createElement('canvas'); c.width = Math.ceil(w); c.height = Math.ceil(h); return c; }
+function makeCanvas(w, h) { const c = document.createElement('canvas'); c.width = Math.max(1, Math.ceil(w)); c.height = Math.max(1, Math.ceil(h)); return c; }
 
-/* ---------- watercolour brush: layered, deformed translucent polygons (no outlines) ---------- */
-function deform(pts, depth, amt, rnd) {
-  for (let d = 0; d < depth; d++) {
-    const out = [];
-    for (let i = 0; i < pts.length; i++) {
-      const a = pts[i], b = pts[(i + 1) % pts.length];
-      out.push(a);
-      const len = Math.hypot(b.x - a.x, b.y - a.y), v = (a.v + b.v) / 2;
-      const g = (rnd() + rnd() + rnd() - 1.5) / 1.5, ang = rnd() * TAU;
-      out.push({ x: (a.x + b.x) / 2 + Math.cos(ang) * len * amt * v * g, y: (a.y + b.y) / 2 + Math.sin(ang) * len * amt * v * g, v: v * (0.7 + rnd() * 0.6) });
+/* ---------- drawing helpers ---------- */
+function rr(c, x, y, w, h, r) {
+  r = Math.max(0, Math.min(r, w / 2, h / 2));
+  c.beginPath(); c.moveTo(x + r, y); c.arcTo(x + w, y, x + w, y + h, r); c.arcTo(x + w, y + h, x, y + h, r);
+  c.arcTo(x, y + h, x, y, r); c.arcTo(x, y, x + w, y, r); c.closePath();
+}
+function ell(c, x, y, rx, ry, rot = 0) { c.beginPath(); c.ellipse(x, y, Math.max(0.1, rx), Math.max(0.1, ry), rot, 0, TAU); }
+function lin(c, x0, y0, x1, y1, stops) { const g = c.createLinearGradient(x0, y0, x1, y1); for (const [o, col] of stops) g.addColorStop(o, col); return g; }
+function rad(c, x0, y0, r0, x1, y1, r1, stops) { const g = c.createRadialGradient(x0, y0, r0, x1, y1, r1); for (const [o, col] of stops) g.addColorStop(o, col); return g; }
+function starPath(c, x, y, R, r, n = 5, rot = -Math.PI / 2) {
+  c.beginPath();
+  for (let i = 0; i < n * 2; i++) { const a = rot + i * Math.PI / n, d = i % 2 ? r : R; i ? c.lineTo(x + Math.cos(a) * d, y + Math.sin(a) * d) : c.moveTo(x + Math.cos(a) * d, y + Math.sin(a) * d); }
+  c.closePath();
+}
+function tinted(mask, color) { const c = makeCanvas(mask.width, mask.height), g = c.getContext('2d'); g.drawImage(mask, 0, 0); g.globalCompositeOperation = 'source-in'; g.fillStyle = color; g.fillRect(0, 0, c.width, c.height); return c; }
+function text(c, str, x, y, size, color, align = 'left', baseline = 'alphabetic', weight = 800) {
+  c.font = font(size, weight); c.fillStyle = color; c.textAlign = align; c.textBaseline = baseline; c.fillText(str, x, y);
+}
+// chunky game text: drop shadow + dark outline + fill (fill may be a gradient)
+function outlined(c, str, x, y, size, fill, o = {}) {
+  const { align = 'center', baseline = 'alphabetic', stroke = COLORS.ink, sw = size * 0.16, shadow = true } = o;
+  c.save(); c.font = font(size, 900); c.textAlign = align; c.textBaseline = baseline; c.lineJoin = 'round'; c.miterLimit = 2;
+  if (shadow) { c.fillStyle = 'rgba(43,45,66,0.35)'; c.strokeStyle = 'rgba(43,45,66,0.35)'; c.lineWidth = sw; c.strokeText(str, x, y + size * 0.07); c.fillText(str, x, y + size * 0.07); }
+  if (sw > 0) { c.strokeStyle = stroke; c.lineWidth = sw; c.strokeText(str, x, y); }
+  c.fillStyle = fill; c.fillText(str, x, y);
+  c.restore();
+}
+const SPR = { body: {}, flash: {}, glow: {} };
+function glowSpr(color) {
+  if (SPR.glow[color]) return SPR.glow[color];
+  const c = makeCanvas(64, 64), g = c.getContext('2d');
+  g.fillStyle = rad(g, 32, 32, 0, 32, 32, 32, [[0, 'rgba(255,255,255,1)'], [0.25, color], [1, 'rgba(0,0,0,0)']]);
+  g.fillRect(0, 0, 64, 64);
+  return (SPR.glow[color] = c);
+}
+function glow(c, x, y, size, color, alpha = 1) {
+  c.save(); c.globalCompositeOperation = 'lighter'; c.globalAlpha = alpha; c.drawImage(glowSpr(color), x - size / 2, y - size / 2, size, size); c.restore();
+}
+// sprite with a custom origin (ox, oy) in logical units, painted at `scale` resolution
+function sprite(w, h, ox, oy, paint, scale = 2) {
+  const c = makeCanvas(w * scale, h * scale), g = c.getContext('2d');
+  g.scale(scale, scale); g.translate(ox, oy); paint(g);
+  c.lw = w; c.lh = h; c.ox = ox; c.oy = oy; return c;
+}
+function blit(c, spr, x, y, s = 1) { c.drawImage(spr, x - spr.ox * s, y - spr.oy * s, spr.lw * s, spr.lh * s); }
+
+/* ---------- characters ---------- */
+const CHAR = {
+  hero: [
+    { shape: 'capsule', w: 1.75, h: 2.35, top: '#FFE878', bot: '#FFAA12', limb: '#FFB52E', back: '#E89200', feet: '#D97A00', deco: 'sprout' },
+    { shape: 'capsule', w: 1.75, h: 2.35, top: '#A78BFF', bot: '#5A2ECF', limb: '#6A3FE0', back: '#4A24A8', feet: '#33197A', deco: 'horns', evil: true },
+  ],
+  melee: [
+    { shape: 'orb', w: 2.1, h: 2.0, top: '#FFCBA6', bot: '#FF7E5A', limb: '#FF8E69', back: '#E66A47', feet: '#D45535' },
+    { shape: 'goo', w: 2.2, h: 2.1, top: '#A07AF7', bot: '#4C2A9C', limb: '#5E36B8', back: '#46268F', feet: '#33196E', evil: true },
+  ],
+  ranged: [
+    { shape: 'orb', w: 2.0, h: 2.0, top: '#BDF7E0', bot: '#2CBF97', limb: '#3CCBA3', back: '#24A784', feet: '#1C8A6B', deco: 'antenna' },
+    { shape: 'spiky', w: 2.0, h: 2.0, top: '#8261D0', bot: '#2E1B5B', limb: '#3E2678', back: '#2E1B5B', feet: '#21113F', evil: true },
+  ],
+};
+function bodyPath(g, shape, w, h) {
+  if (shape === 'capsule') { rr(g, -w / 2, -h / 2, w, h, w / 2); return; }
+  g.beginPath();
+  if (shape === 'orb') g.ellipse(0, 0, w / 2, h / 2, 0, 0, TAU);
+  else if (shape === 'goo') {
+    g.moveTo(-w / 2, h * 0.15);
+    g.bezierCurveTo(-w / 2, -h * 0.68, w / 2, -h * 0.68, w / 2, h * 0.15);
+    g.bezierCurveTo(w / 2, h * 0.44, w * 0.34, h * 0.5, w * 0.28, h * 0.4);
+    g.bezierCurveTo(w * 0.2, h * 0.58, w * 0.06, h * 0.58, w * 0.04, h * 0.42);
+    g.bezierCurveTo(-w * 0.06, h * 0.52, -w * 0.22, h * 0.56, -w * 0.26, h * 0.4);
+    g.bezierCurveTo(-w * 0.36, h * 0.48, -w / 2, h * 0.44, -w / 2, h * 0.15);
+    g.closePath();
+  } else if (shape === 'spiky') {
+    g.ellipse(0, h * 0.05, w / 2, h * 0.45, 0, 0, TAU);
+    for (const i of [-0.62, -0.2, 0.2, 0.62]) {
+      const bx = i * w * 0.45, top = -h * 0.58 - (1 - Math.abs(i)) * h * 0.1;
+      g.moveTo(bx - w * 0.11, -h * 0.25); g.lineTo(bx + i * w * 0.06, top); g.lineTo(bx + w * 0.11, -h * 0.25); g.closePath();
     }
-    pts = out;
   }
-  return pts;
 }
-function shapePts(shape, r, ox = 0, oy = 0, rx = r, ry = r) {
-  let pts;
-  if (shape === 'circle') { pts = []; for (let i = 0; i < 12; i++) { const a = i / 12 * TAU; pts.push({ x: ox + Math.cos(a) * rx, y: oy + Math.sin(a) * ry, v: 1 }); } return pts; }
-  const n = shape === 'tri' ? 3 : 4, off = shape === 'square' || shape === 'rect' ? Math.PI / 4 : 0;
-  pts = [];
-  for (let i = 0; i < n; i++) { const a = off + i / n * TAU; pts.push({ x: ox + Math.cos(a) * rx * (shape === 'rect' ? Math.SQRT2 : 1), y: oy + Math.sin(a) * ry * (shape === 'rect' ? Math.SQRT2 : 1), v: 1 }); }
-  for (let t = 0; t < 2; t++) { const out = []; for (let i = 0; i < pts.length; i++) { const a = pts[i], b = pts[(i + 1) % pts.length]; out.push(a, { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, v: 0.6 }); } pts = out; }
-  return pts;
-}
-function pathPoly(g, pts) { g.beginPath(); g.moveTo(pts[0].x, pts[0].y); for (let i = 1; i < pts.length; i++) g.lineTo(pts[i].x, pts[i].y); g.closePath(); }
-// o: { rnd, layers, alpha, amt, pool (soft darker edge strength), gran (granulation dots), r }
-function wash(g, basePts, color, o) {
-  const rnd = o.rnd, amt = o.amt ?? 0.45, base = deform(basePts, 2, amt, rnd);
-  g.save(); g.fillStyle = color;
-  for (let i = 0; i < o.layers; i++) { g.globalAlpha = o.alpha; pathPoly(g, deform(base, 3, amt * 0.55, rnd)); g.fill(); }
-  if (o.pool) {   // pigment pooling at the edge: a few very faint, wobbly wide strokes
-    g.strokeStyle = color; g.lineJoin = 'round';
-    for (let i = 0; i < 5; i++) { g.globalAlpha = o.pool; g.lineWidth = (o.r || 20) * 0.12 + rnd() * 2; pathPoly(g, deform(base, 2, 0.12, rnd)); g.stroke(); }
-  }
-  if (o.gran) {
-    pathPoly(g, base); g.clip();
-    const R = (o.r || 20) * 1.2;
-    let cx = 0, cy = 0; for (const p of basePts) { cx += p.x; cy += p.y; } cx /= basePts.length; cy /= basePts.length;
-    for (let i = 0; i < o.gran; i++) { g.globalAlpha = 0.06 + rnd() * 0.14; g.beginPath(); g.arc(cx + (rnd() - 0.5) * 2 * R, cy + (rnd() - 0.5) * 2 * R, 0.4 + rnd() * 1.1, 0, TAU); g.fill(); }
-  }
+function paintBody(g, S, r) {
+  const w = S.w * r, h = S.h * r;
+  g.save();
+  bodyPath(g, S.shape, w, h);
+  g.fillStyle = lin(g, 0, -h / 2, 0, h / 2, [[0, S.top], [1, S.bot]]); g.fill();
+  g.clip();
+  g.fillStyle = rad(g, -w * 0.15, -h * 0.2, Math.min(w, h) * 0.15, 0, 0, Math.max(w, h) * 0.62,
+    [[0, 'rgba(255,255,255,0.38)'], [0.55, 'rgba(255,255,255,0)'], [1, 'rgba(30,10,60,0.25)']]);
+  g.fillRect(-w, -h, w * 2, h * 2);
+  g.globalCompositeOperation = 'lighter';
+  g.fillStyle = rad(g, w * 0.55, h * 0.12, 0, w * 0.55, h * 0.12, w * 0.5, [[0, 'rgba(255,255,255,0.22)'], [1, 'rgba(255,255,255,0)']]);
+  g.fillRect(-w, -h, w * 2, h * 2);
   g.restore();
+  g.save();
+  g.fillStyle = rad(g, -w * 0.18, -h * 0.3, 0, -w * 0.18, -h * 0.3, w * 0.3, [[0, 'rgba(255,255,255,0.95)'], [0.6, 'rgba(255,255,255,0.25)'], [1, 'rgba(255,255,255,0)']]);
+  ell(g, -w * 0.18, -h * 0.3, w * 0.24, h * 0.12, -0.5); g.fill();
+  g.restore();
+  bodyPath(g, S.shape, w, h); g.strokeStyle = 'rgba(40,20,70,0.22)'; g.lineWidth = 1.2; g.stroke();
 }
-/* ---------- sprites: painted once, stamped every frame ---------- */
-const SPR = {};
-function sprite(w, h, seed, paint) {
-  const s = ART.spriteScale, c = makeCanvas(w * s, h * s), g = c.getContext('2d');
-  g.scale(s, s); g.translate(w / 2, h / 2); paint(g, mulberry(seed)); return c;
-}
-function buildSprites() {
-  const H = CONFIG.hero.radius, M = CONFIG.minion, T = CONFIG.tower.radius, B = CONFIG.base.radius;
-  const tint = [COLORS.team[0], COLORS.team[1], COLORS.inkWash];
-  const light = [COLORS.teamLight[0], COLORS.teamLight[1], '#B9B3C6'];
-  const V = ART.variants;
-  const per = (fn) => [0, 1].map(t => Array.from({ length: V }, (_, v) => fn(t, v)));
-  SPR.hero = per((t, v) => sprite(H * 3, H * 3, 100 + t * 10 + v, (g, r) => {
-    wash(g, shapePts('circle', H * 0.92), tint[t], { rnd: r, layers: 26, alpha: 0.075, amt: 0.32, pool: 0.05, gran: 140, r: H });
-    wash(g, shapePts('circle', H * 0.42, -H * 0.22, -H * 0.24), COLORS.paper, { rnd: r, layers: 10, alpha: 0.07, amt: 0.4 });
-  }));
-  SPR.melee = per((t, v) => sprite(M.melee.radius * 3, M.melee.radius * 3, 200 + t * 10 + v, (g, r) => {
-    wash(g, shapePts('tri', M.melee.radius * 1.05), tint[t], { rnd: r, layers: 18, alpha: 0.09, amt: 0.25, pool: 0.05, r: M.melee.radius });
-  }));
-  SPR.ranged = per((t, v) => sprite(M.ranged.radius * 3, M.ranged.radius * 3, 300 + t * 10 + v, (g, r) => {
-    wash(g, shapePts('diamond', M.ranged.radius * 1.05), tint[t], { rnd: r, layers: 18, alpha: 0.09, amt: 0.25, pool: 0.05, r: M.ranged.radius });
-  }));
-  SPR.tower = per((t, v) => sprite(T * 3, T * 3, 400 + t * 10 + v, (g, r) => {
-    wash(g, shapePts('square', T * 0.95), tint[t], { rnd: r, layers: 24, alpha: 0.07, amt: 0.22, pool: 0.06, gran: 160, r: T });
-    wash(g, shapePts('diamond', T * 0.45), COLORS.paper, { rnd: r, layers: 10, alpha: 0.08, amt: 0.3 });
-    wash(g, shapePts('circle', T * 0.2), tint[t], { rnd: r, layers: 10, alpha: 0.12, amt: 0.3 });
-  }));
-  SPR.base = [0, 1].map(t => sprite(B * 4.4, B * 4.4, 500 + t, (g, r) => {
-    wash(g, shapePts('circle', B * 1.9), light[t], { rnd: r, layers: 14, alpha: 0.035, amt: 0.6 });
-    wash(g, shapePts('square', B * 1.0), tint[t], { rnd: r, layers: 30, alpha: 0.06, amt: 0.2, pool: 0.05, gran: 400, r: B });
-    wash(g, shapePts('diamond', B * 0.8), light[t], { rnd: r, layers: 14, alpha: 0.06, amt: 0.25 });
-    wash(g, shapePts('circle', B * 0.35), COLORS.paper, { rnd: r, layers: 12, alpha: 0.08, amt: 0.35 });
-  }));
-  SPR.dead = sprite(T * 3, T * 3, 600, (g, r) => wash(g, shapePts('square', T * 0.9), COLORS.inkWash, { rnd: r, layers: 12, alpha: 0.05, amt: 0.5, gran: 80, r: T }));
-  SPR.drop = [0, 1, 2].map(t => sprite(40, 40, 700 + t, (g, r) => wash(g, shapePts('circle', 11), tint[t], { rnd: r, layers: 14, alpha: 0.11, amt: 0.35 })));
-  SPR.bloom = [0, 1, 2].map(t => Array.from({ length: 4 }, (_, v) => sprite(100, 100, 800 + t * 10 + v, (g, r) => {
-    wash(g, shapePts('circle', 22 + r() * 6), tint[t], { rnd: r, layers: 20, alpha: 0.065, amt: 0.85, pool: 0.05, r: 24 });
-    const n = 3 + Math.floor(r() * 4);
-    for (let i = 0; i < n; i++) { const a = r() * TAU, d = 28 + r() * 16; wash(g, shapePts('circle', 2 + r() * 5, Math.cos(a) * d, Math.sin(a) * d), tint[t], { rnd: r, layers: 8, alpha: 0.12, amt: 0.5 }); }
-  })));
-  SPR.ring = [0, 1, 2].map(t => sprite(200, 200, 900 + t, (g, r) => {
-    g.strokeStyle = tint[t]; g.lineJoin = 'round';
-    const base = deform(shapePts('circle', 80), 2, 0.25, r);
-    for (let i = 0; i < 28; i++) { g.globalAlpha = 0.05; g.lineWidth = 5 + r() * 12; pathPoly(g, deform(base, 2, 0.12, r)); g.stroke(); }
-    g.globalAlpha = 1;
-  }));
-  SPR.stroke = [0, 1, 2].map(t => sprite(240, 60, 1000 + t, (g, r) => {
-    const pts = []; for (let i = 0; i <= 10; i++) { const x = -105 + i * 21, w = 13 * Math.sin(Math.PI * (0.08 + 0.84 * i / 10)); pts.push({ x, y: -w, v: 0.6 }); }
-    for (let i = 10; i >= 0; i--) { const x = -105 + i * 21, w = 13 * Math.sin(Math.PI * (0.08 + 0.84 * i / 10)); pts.push({ x, y: w, v: 0.6 }); }
-    wash(g, pts, tint[t], { rnd: r, layers: 20, alpha: 0.075, amt: 0.3, gran: 120, r: 60 });
-  }));
-  SPR.patch = sprite(320, 140, 1100, (g, r) => wash(g, shapePts('rect', 1, 0, 0, 130, 46), COLORS.paper, { rnd: r, layers: 34, alpha: 0.13, amt: 0.22 }));
-  SPR.abil = sprite(80, 80, 1200, (g, r) => wash(g, shapePts('circle', 27), COLORS.teamLight[0], { rnd: r, layers: 18, alpha: 0.09, amt: 0.35, pool: 0.06, gran: 60, r: 27 }));
-}
-function deckleMask(w, h, seed) {   // soft rectangular alpha mask with feathered, irregular edges
-  const c = makeCanvas(w, h), g = c.getContext('2d'), r = mulberry(seed);
-  g.translate(w / 2, h / 2);
-  wash(g, shapePts('rect', 1, 0, 0, w * 0.44, h * 0.44), '#000', { rnd: r, layers: 40, alpha: 0.11, amt: 0.18 });
-  return c;
-}
-function drawSprite(c, spr, x, y, w, h = w, rot = 0, alpha = 1) {
-  c.save(); c.globalAlpha *= alpha; c.translate(x, y); if (rot) c.rotate(rot); c.drawImage(spr, -w / 2, -h / 2, w, h); c.restore();
-}
-
-/* ---------- paper grain: rendered once, multiplied over each frame ---------- */
-let grainPattern = null, grainCanvas = null;
-function buildGrain() {
-  const S = 256, rnd = mulberry(7);
-  grainCanvas = makeCanvas(S, S);
-  const g = grainCanvas.getContext('2d'), img = g.createImageData(S, S), d = img.data;
-  for (let i = 0; i < S * S; i++) {
-    let v = 255 - Math.pow(rnd(), 3) * 26;
-    if (rnd() < 0.004) v -= 25;
-    d[i * 4] = v; d[i * 4 + 1] = v * 0.992; d[i * 4 + 2] = v * 0.975; d[i * 4 + 3] = 255;
+function buildCharacterSprites() {
+  const radius = { hero: CONFIG.hero.radius, melee: CONFIG.minion.melee.radius, ranged: CONFIG.minion.ranged.radius };
+  for (const kind of ['hero', 'melee', 'ranged']) {
+    SPR.body[kind] = []; SPR.flash[kind] = [];
+    for (const team of [0, 1]) {
+      const S = CHAR[kind][team], r = radius[kind], pad = r * 0.35, w = S.w * r + pad * 2, h = S.h * r + pad * 2;
+      SPR.body[kind][team] = sprite(w, h, w / 2, h / 2, g => paintBody(g, S, r), 4);
+      SPR.flash[kind][team] = sprite(w, h, w / 2, h / 2, g => { bodyPath(g, S.shape, S.w * r, S.h * r); g.fillStyle = '#fff'; g.fill(); }, 2);
+    }
   }
-  g.putImageData(img, 0, 0);
-  // cold-press tooth: soft low-frequency mottling
-  const lo = makeCanvas(16, 16), lg = lo.getContext('2d'), li = lg.createImageData(16, 16);
-  for (let i = 0; i < 256; i++) { const v = 255 - rnd() * 18; li.data[i * 4] = v; li.data[i * 4 + 1] = v; li.data[i * 4 + 2] = v * 0.98; li.data[i * 4 + 3] = 255; }
-  lg.putImageData(li, 0, 0);
-  g.globalCompositeOperation = 'multiply'; g.imageSmoothingEnabled = true; g.drawImage(lo, 0, 0, S, S);
-  grainPattern = ctx.createPattern(grainCanvas, 'repeat');
 }
-function applyGrain(c, w, h) {
-  const pat = c === ctx ? grainPattern : c.createPattern(grainCanvas, 'repeat');
-  c.save(); c.globalCompositeOperation = 'multiply'; c.globalAlpha = ART.grainAlpha; c.fillStyle = pat; c.fillRect(0, 0, w, h); c.restore();
+function drawArm(c, S, R, W, H, side, o, t, ph, mv) {
+  const sx = side * W * 0.42, sy = H * 0.1, len = R * 0.72;
+  let a, ext = 1;
+  if (side === 1 && o.atk >= 0) { a = -0.2; ext = 1 + 0.55 * Math.sin(o.atk * Math.PI); }
+  else if (side === 1 && o.wave) a = -Math.PI / 2 + 0.55 + Math.sin(t * 7) * 0.45;
+  else if (side === 1 && o.cheer) a = -Math.PI / 2 - 0.2 + Math.sin(t * 9) * 0.15;
+  else a = Math.PI / 2 - 0.55 * side + (mv ? Math.sin(ph) * 0.55 * side : Math.sin(t * 2.4) * 0.08);
+  const ex = sx + Math.cos(a) * len * ext, ey = sy + Math.sin(a) * len * ext;
+  c.strokeStyle = side === 1 ? S.limb : S.back; c.lineWidth = R * 0.3; c.lineCap = 'round';
+  c.beginPath(); c.moveTo(sx, sy); c.lineTo(ex, ey); c.stroke();
+  c.fillStyle = side === 1 ? S.limb : S.back; c.beginPath(); c.arc(ex, ey, R * 0.21, 0, TAU); c.fill();
+  if (side === 1) { c.fillStyle = 'rgba(255,255,255,0.45)'; c.beginPath(); c.arc(ex - R * 0.07, ey - R * 0.07, R * 0.07, 0, TAU); c.fill(); }
+}
+function drawFace(c, S, R, W, H, o, t, id) {
+  const look = clamp(o.lookY ?? Math.sin(o.face ?? 0) * 0.6, -1, 1);
+  const ex = W * 0.08, ey = -H * 0.1 + look * R * 0.1, sep = W * 0.21;
+  const ew = W * 0.1, blink = (t + id * 0.37) % 3.7 < 0.13, eh = W * 0.135 * (blink ? 0.15 : 1);
+  if (!S.evil) {
+    c.fillStyle = 'rgba(255,105,140,0.38)';
+    for (const sx of [-1, 1]) { ell(c, ex + sx * sep * 1.5, ey + eh * 1.25 + (blink ? W * 0.1 : 0), ew * 0.9, ew * 0.5); c.fill(); }
+  }
+  for (const sx of [-1, 1]) {
+    const x = ex + sx * sep;
+    c.fillStyle = '#1E1B2E'; ell(c, x, ey, ew, eh); c.fill();
+    if (!blink) {
+      c.fillStyle = S.evil ? '#FF5C8A' : '#FFFFFF'; ell(c, x - ew * 0.32, ey - eh * 0.38, ew * 0.34, ew * 0.34); c.fill();
+      c.fillStyle = 'rgba(255,255,255,0.6)'; ell(c, x + ew * 0.3, ey + eh * 0.4, ew * 0.14, ew * 0.14); c.fill();
+    }
+  }
+  c.strokeStyle = '#1E1B2E'; c.lineCap = 'round';
+  if (S.evil) {
+    c.lineWidth = R * 0.12;
+    for (const sx of [-1, 1]) { const x = ex + sx * sep; c.beginPath(); c.moveTo(x + sx * ew * 1.15, ey - eh * 1.65); c.lineTo(x - sx * ew * 0.85, ey - eh * 1.05); c.stroke(); }
+    c.lineWidth = R * 0.08; c.beginPath();
+    const my = ey + eh * 1.55;
+    if (o.happy) { c.arc(ex, my - ew * 0.3, ew * 0.9, 0.15 * Math.PI, 0.85 * Math.PI); }
+    else { c.moveTo(ex - ew * 0.8, my); c.lineTo(ex - ew * 0.3, my - ew * 0.35); c.lineTo(ex + ew * 0.2, my); c.lineTo(ex + ew * 0.7, my - ew * 0.35); }
+    c.stroke();
+  } else {
+    const my = ey + eh * 1.35 + (blink ? W * 0.1 : 0);
+    if (o.happy || o.cheer) { c.fillStyle = '#5A1E2E'; c.beginPath(); c.arc(ex, my, ew * 0.75, 0, Math.PI); c.closePath(); c.fill(); }
+    else { c.lineWidth = R * 0.08; c.beginPath(); c.arc(ex, my - ew * 0.35, ew * 0.6, 0.2 * Math.PI, 0.8 * Math.PI); c.stroke(); }
+  }
+}
+function drawDeco(c, S, R, W, H, t, id) {
+  if (S.deco === 'sprout') {
+    const sway = Math.sin(t * 3 + id) * R * 0.1, bx = 0, by = -H / 2 + R * 0.05, tx = sway, ty = by - R * 0.5;
+    c.strokeStyle = '#3FA45E'; c.lineWidth = R * 0.09; c.lineCap = 'round';
+    c.beginPath(); c.moveTo(bx, by); c.quadraticCurveTo(bx, ty + R * 0.2, tx, ty); c.stroke();
+    for (const s of [-1, 1]) {
+      c.save(); c.translate(tx, ty); c.rotate(s * 0.7 + sway * 0.02);
+      c.fillStyle = lin(c, 0, -R * 0.2, s * R * 0.4, 0, [[0, '#8AF0A0'], [1, '#2FA35A']]);
+      ell(c, s * R * 0.2, -R * 0.02, R * 0.22, R * 0.11); c.fill(); c.restore();
+    }
+  } else if (S.deco === 'horns') {
+    for (const s of [-1, 1]) {
+      c.fillStyle = lin(c, s * W * 0.3, -H / 2, s * W * 0.3, -H / 2 - R * 0.5, [[0, '#2E1B5B'], [1, '#6E4CC8']]);
+      c.beginPath(); c.moveTo(s * W * 0.14, -H / 2 + R * 0.25); c.quadraticCurveTo(s * W * 0.32, -H / 2 - R * 0.2, s * W * 0.42, -H / 2 - R * 0.45);
+      c.quadraticCurveTo(s * W * 0.38, -H / 2 + R * 0.05, s * W * 0.36, -H / 2 + R * 0.3); c.closePath(); c.fill();
+    }
+  } else if (S.deco === 'antenna') {
+    const sway = Math.sin(t * 4 + id) * R * 0.12;
+    c.strokeStyle = '#1C8A6B'; c.lineWidth = R * 0.08; c.lineCap = 'round';
+    c.beginPath(); c.moveTo(0, -H / 2 + R * 0.05); c.quadraticCurveTo(0, -H / 2 - R * 0.3, sway, -H / 2 - R * 0.5); c.stroke();
+    c.fillStyle = '#E9FFF6'; c.beginPath(); c.arc(sway, -H / 2 - R * 0.55, R * 0.15, 0, TAU); c.fill();
+    glow(c, sway, -H / 2 - R * 0.55, R * 1.1, '#5CF5C8', 0.7);
+  }
+}
+// (x, y) = the unit's ground position. Returns the y of the top of the head (for HP bars).
+function drawCharacter(c, kind, team, x, y, r, o = {}) {
+  const S = CHAR[kind][team], s = o.scale || 1, R = r * s;
+  const W = S.w * R, H = S.h * R, t = o.t ?? G.time, id = o.id || 0;
+  const ph = t * 11 + id * 1.7, mv = o.moving || 0;
+  const bob = mv > 0.1 ? Math.abs(Math.sin(ph)) * R * 0.22 * mv : (Math.sin(t * 2.4 + id) * 0.5 + 0.5) * R * 0.05;
+  const sq = mv > 0.1 ? Math.sin(ph * 2) * 0.05 * mv : Math.sin(t * 2.4 + id) * 0.025;
+  const flip = Math.cos(o.face ?? 0) < -0.05 ? -1 : 1;
+  const ground = y + R * 0.45;
+  c.save();
+  if (o.alpha != null) c.globalAlpha = o.alpha;
+  c.fillStyle = 'rgba(40,30,60,0.25)'; ell(c, x, ground, W * 0.5 * (1 - bob / (R * 1.2)), W * 0.17); c.fill();
+  const fy = ground - R * 0.06, step = mv > 0.1 ? Math.sin(ph) * R * 0.14 * mv : 0;
+  c.fillStyle = S.feet;
+  ell(c, x - W * 0.2, fy - Math.max(0, step), W * 0.15, R * 0.13); c.fill();
+  ell(c, x + W * 0.2, fy - Math.max(0, -step), W * 0.15, R * 0.13); c.fill();
+  const spr = SPR.body[kind][team], cy = ground - R * 0.14 - H / 2 - bob;
+  c.translate(x, cy + H / 2); c.scale((1 + sq) * flip, 1 - sq); c.translate(0, -H / 2);
+  drawArm(c, S, R, W, H, -1, o, t, ph, mv);
+  c.drawImage(spr, -spr.lw * s / 2, -spr.lh * s / 2, spr.lw * s, spr.lh * s);
+  if (o.flash > 0) { const a = c.globalAlpha; c.globalAlpha = a * Math.min(1, o.flash); const f = SPR.flash[kind][team]; c.drawImage(f, -f.lw * s / 2, -f.lh * s / 2, f.lw * s, f.lh * s); c.globalAlpha = a; }
+  drawFace(c, S, R, W, H, o, t, id);
+  drawDeco(c, S, R, W, H, t, id);
+  drawArm(c, S, R, W, H, 1, o, t, ph, mv);
+  c.restore();
+  return cy - H / 2 - (S.deco ? R * 0.5 : 0);
 }
 
-/* ---------- the painted arena (paper + soft terrain washes), rendered once ---------- */
+/* ---------- structures ---------- */
+function paintAllyTower(g) {
+  g.fillStyle = lin(g, -38, 0, 38, 0, [[0, '#D9C7A3'], [0.4, '#F5EAD2'], [1, '#BFA77E']]); rr(g, -38, -22, 76, 26, 12); g.fill();
+  g.fillStyle = '#FBF3E2'; ell(g, 0, -22, 38, 9); g.fill();
+  g.fillStyle = lin(g, -24, 0, 24, 0, [[0, '#E6D6B8'], [0.35, '#FFFFFF'], [1, '#CDB892']]); rr(g, -24, -104, 48, 86, 16); g.fill();
+  g.save(); rr(g, -24, -104, 48, 86, 16); g.clip();
+  g.fillStyle = lin(g, -24, 0, 24, 0, [[0, '#F0A000'], [0.35, '#FFD86A'], [1, '#D98800']]); g.fillRect(-24, -84, 48, 10); g.fillRect(-24, -56, 48, 10); g.restore();
+  g.fillStyle = '#7A5233'; rr(g, -7.5, -46, 15, 19, 7.5); g.fill(); g.fillStyle = '#FFD45A'; rr(g, -4.5, -43, 9, 13, 4.5); g.fill();
+  g.fillStyle = lin(g, -34, 0, 34, 0, [[0, '#F29A00'], [0.35, '#FFE470'], [1, '#E07B00']]);
+  g.beginPath(); g.moveTo(-33, -104); g.quadraticCurveTo(0, -156, 33, -104); g.closePath(); g.fill();
+  g.fillStyle = '#E07B00'; rr(g, -35, -109, 70, 10, 5); g.fill();
+  g.fillStyle = '#B97A22'; g.fillRect(-2.5, -146, 5, 16);
+  g.fillStyle = rad(g, -3, -152, 1, 0, -149, 11, [[0, '#FFFFFF'], [0.5, '#FFE36E'], [1, '#FFB000']]); g.beginPath(); g.arc(0, -150, 10, 0, TAU); g.fill();
+  g.fillStyle = 'rgba(255,255,255,0.55)'; ell(g, -11, -78, 4, 18); g.fill();
+}
+function paintEnemyTower(g) {
+  g.fillStyle = lin(g, -38, 0, 38, 0, [[0, '#3A2C5E'], [0.4, '#5E4C8E'], [1, '#241A40']]); rr(g, -38, -22, 76, 26, 10); g.fill();
+  g.fillStyle = '#6E5BA8'; ell(g, 0, -22, 38, 9); g.fill();
+  g.fillStyle = lin(g, -22, -150, 0, -20, [[0, '#D3C2FF'], [1, '#7A4FE8']]);
+  g.beginPath(); g.moveTo(0, -156); g.lineTo(-23, -74); g.lineTo(-16, -20); g.lineTo(0, -20); g.closePath(); g.fill();
+  g.fillStyle = lin(g, 0, -150, 22, -20, [[0, '#7046E0'], [1, '#2B1858']]);
+  g.beginPath(); g.moveTo(0, -156); g.lineTo(23, -74); g.lineTo(16, -20); g.lineTo(0, -20); g.closePath(); g.fill();
+  g.strokeStyle = 'rgba(255,255,255,0.35)'; g.lineWidth = 1.5; g.beginPath(); g.moveTo(0, -154); g.lineTo(0, -22); g.stroke();
+  for (const [x, y, s] of [[-32, -116, 7], [31, -100, 6], [-26, -60, 4]]) {
+    g.fillStyle = lin(g, x - s, y, x + s, y, [[0, '#C9B2FF'], [1, '#5A30C8']]);
+    g.beginPath(); g.moveTo(x, y - s * 1.6); g.lineTo(x + s, y); g.lineTo(x, y + s * 1.6); g.lineTo(x - s, y); g.closePath(); g.fill();
+  }
+  g.fillStyle = '#150B28'; ell(g, 0, -84, 12, 8); g.fill();
+}
+function paintAllyBase(g) {
+  g.fillStyle = lin(g, -125, 0, 125, 0, [[0, '#D8C39A'], [0.45, '#F3E5C8'], [1, '#C2A877']]); ell(g, 0, 4, 128, 42); g.fill();
+  g.fillStyle = '#F8EDD6'; ell(g, 0, -6, 122, 36); g.fill();
+  g.strokeStyle = 'rgba(190,160,110,0.45)'; g.lineWidth = 2;
+  for (let i = 0; i < 10; i++) { const a = i / 10 * TAU; g.beginPath(); g.moveTo(Math.cos(a) * 60, -6 + Math.sin(a) * 18); g.lineTo(Math.cos(a) * 120, -6 + Math.sin(a) * 35); g.stroke(); }
+  g.save();
+  g.beginPath(); g.moveTo(-102, -22); g.bezierCurveTo(-102, -160, 102, -160, 102, -22); g.closePath();
+  g.fillStyle = rad(g, -38, -120, 8, 0, -70, 150, [[0, '#FFFFFF'], [0.45, '#FFF2D6'], [1, '#E3C48A']]); g.fill();
+  g.clip();
+  for (const i of [-1, 0, 1]) { g.fillStyle = lin(g, i * 58 - 16, 0, i * 58 + 16, 0, [[0, '#F2A000'], [0.4, '#FFD45E'], [1, '#E08600']]); ell(g, i * 62, -70, 16 - Math.abs(i) * 3, 100); g.fill(); }
+  g.restore();
+  g.fillStyle = '#9A6238'; g.beginPath(); g.moveTo(-26, -22); g.lineTo(-26, -58); g.arc(0, -58, 26, Math.PI, 0); g.lineTo(26, -22); g.closePath(); g.fill();
+  g.fillStyle = '#6E4024'; g.beginPath(); g.moveTo(-19, -22); g.lineTo(-19, -57); g.arc(0, -57, 19, Math.PI, 0); g.lineTo(19, -22); g.closePath(); g.fill();
+  g.fillStyle = '#FFD45E'; g.beginPath(); g.arc(11, -40, 3, 0, TAU); g.fill();
+  for (const x of [-64, 64]) {
+    g.fillStyle = '#E0B060'; g.beginPath(); g.arc(x, -66, 14, 0, TAU); g.fill();
+    g.fillStyle = rad(g, x - 3, -69, 1, x, -66, 11, [[0, '#FFFBE0'], [1, '#FFC23C']]); g.beginPath(); g.arc(x, -66, 10, 0, TAU); g.fill();
+  }
+  g.fillStyle = '#E07B00'; rr(g, -7, -166, 14, 34, 7); g.fill();
+  g.fillStyle = '#5B3A22'; g.fillRect(-1.8, -214, 3.6, 52);
+  g.fillStyle = 'rgba(255,255,255,0.5)'; ell(g, -46, -112, 16, 30, -0.5); g.fill();
+}
+function paintEnemyBase(g) {
+  g.fillStyle = lin(g, -130, 0, 130, 0, [[0, '#2A1F48'], [0.45, '#4A3A78'], [1, '#1E1636']]); ell(g, 0, 4, 132, 42); g.fill();
+  g.fillStyle = '#3B2D66'; ell(g, 0, -6, 126, 36); g.fill();
+  g.strokeStyle = 'rgba(190,120,255,0.5)'; g.lineWidth = 2.5;
+  for (const [a, b, c2, d] of [[-90, 0, -50, 14], [70, -10, 110, 6], [-20, 18, 30, 26]]) { g.beginPath(); g.moveTo(a, b); g.lineTo((a + c2) / 2, b - 6); g.lineTo(c2, d); g.stroke(); }
+  for (const [x, top] of [[-72, -222], [0, -252], [72, -222]]) {
+    g.fillStyle = lin(g, x - 20, 0, x + 20, 0, [[0, '#6A4BC4'], [0.5, '#3A2373'], [1, '#22123F']]);
+    g.beginPath(); g.moveTo(x - 22, -150); g.lineTo(x, top); g.lineTo(x + 22, -150); g.closePath(); g.fill();
+  }
+  g.fillStyle = lin(g, 0, -178, 0, -14, [[0, '#7253CC'], [1, '#23153F']]); rr(g, -100, -180, 200, 168, 64); g.fill();
+  g.fillStyle = 'rgba(255,255,255,0.18)'; ell(g, -58, -130, 18, 36, -0.3); g.fill();
+  g.fillStyle = '#5B3DAE';
+  for (const [x, l] of [[-70, 22], [-30, 14], [40, 26], [78, 12]]) { rr(g, x - 7, -24, 14, l, 7); g.fill(); }
+  g.fillStyle = '#120A22'; ell(g, 0, -108, 42, 26); g.fill();
+  g.strokeStyle = '#120A22'; g.lineWidth = 5; g.lineJoin = 'round';
+  g.beginPath(); g.moveTo(-36, -58); for (let i = 0; i <= 6; i++) g.lineTo(-36 + i * 12, -58 + (i % 2 ? 9 : 0)); g.stroke();
+}
+function paintRubble(g) {
+  const st = [[-26, -6, 16, '#B9AFA0'], [8, -4, 20, '#A79D90'], [30, -10, 12, '#C8BFB2'], [-6, -20, 13, '#D1C8BB'], [-36, -16, 9, '#9E9486'], [22, -24, 9, '#BDB4A7']];
+  for (const [x, y, s, col] of st) {
+    g.fillStyle = rad(g, x - s * 0.3, y - s * 0.4, 1, x, y, s, [[0, '#FFFFFF'], [0.3, col], [1, '#6E6658']]);
+    ell(g, x, y, s, s * 0.75); g.fill();
+  }
+}
+const STRUCT = {};
+function buildStructureSprites() {
+  STRUCT.tower = [sprite(110, 180, 55, 168, paintAllyTower, 3), sprite(110, 180, 55, 168, paintEnemyTower, 3)];
+  STRUCT.tower[0].orbY = -150; STRUCT.tower[1].orbY = -84;
+  STRUCT.base = [sprite(280, 270, 140, 250, paintAllyBase, 3), sprite(300, 300, 150, 270, paintEnemyBase, 3)];
+  STRUCT.base[0].orbY = -214; STRUCT.base[1].orbY = -108;
+  STRUCT.rubble = sprite(100, 50, 50, 36, paintRubble, 3);
+}
+function drawEvilEye(c, x, y, rx, ry, t, id, target) {
+  const blink = (t + id) % 4.3 < 0.15 ? 0.12 : 1;
+  c.save();
+  c.fillStyle = '#FFE3EC'; ell(c, x, y, rx, ry * blink); c.fill();
+  if (blink > 0.5) {
+    let dx = 0, dy = 0;
+    if (target) { const a = Math.atan2(target.y - y, target.x - x); dx = Math.cos(a) * rx * 0.35; dy = Math.sin(a) * ry * 0.3; }
+    c.save(); ell(c, x, y, rx, ry); c.clip();
+    c.fillStyle = rad(c, x + dx, y + dy, 0, x + dx, y + dy, ry * 0.75, [[0, '#FF7A9E'], [1, '#E0123F']]); c.beginPath(); c.arc(x + dx, y + dy, ry * 0.72, 0, TAU); c.fill();
+    c.fillStyle = '#1A0010'; ell(c, x + dx, y + dy, ry * 0.14, ry * 0.55); c.fill();
+    c.fillStyle = '#fff'; c.beginPath(); c.arc(x + dx - ry * 0.25, y + dy - ry * 0.28, ry * 0.14, 0, TAU); c.fill();
+    c.restore();
+  }
+  c.restore();
+}
+function drawStructure(u, t) {
+  const team = u.team, gy = u.y + u.r * 0.45;
+  if (!u.alive) { blit(ctx, STRUCT.rubble, u.x, gy, u.kind === 'base' ? 2 : 1.1); return gy - 30; }
+  ctx.fillStyle = 'rgba(40,30,60,0.25)'; ell(ctx, u.x + 8, gy + 4, u.kind === 'base' ? 140 : 44, u.kind === 'base' ? 44 : 14); ctx.fill();
+  const spr = STRUCT[u.kind][team];
+  const elapsed = u.atkCd - u.atkT, firing = elapsed >= 0 && elapsed < 0.3 ? 1 - elapsed / 0.3 : 0;
+  if (team === 1) glow(ctx, u.x, gy + spr.orbY, u.kind === 'base' ? 300 : 120, '#8A4CFF', 0.25 + 0.1 * Math.sin(t * 2 + u.id));
+  blit(ctx, spr, u.x, gy);
+  const oy = gy + spr.orbY;
+  if (u.kind === 'tower') {
+    if (team === 0) glow(ctx, u.x, oy, 46 + firing * 40 + Math.sin(t * 4 + u.id) * 4, '#FFC23C', 0.85);
+    else { drawEvilEye(ctx, u.x, oy, 11, 7, t, u.id, u.target || G.player); glow(ctx, u.x, oy, 40 + firing * 50, '#FF3B6B', 0.5 + firing * 0.5); }
+  } else {
+    if (team === 0) {   // waving flag
+      const px = u.x, py = oy;
+      ctx.fillStyle = lin(ctx, px, py, px + 50, py, [[0, '#FFB000'], [1, '#FFD86A']]);
+      ctx.beginPath(); ctx.moveTo(px + 2, py);
+      for (let i = 0; i <= 8; i++) ctx.lineTo(px + 2 + i * 6, py + Math.sin(t * 5 - i * 0.7) * 3);
+      for (let i = 8; i >= 0; i--) ctx.lineTo(px + 2 + i * 6, py + 26 + Math.sin(t * 5 - i * 0.7) * 3);
+      ctx.closePath(); ctx.fill();
+      ctx.fillStyle = '#fff'; starPath(ctx, px + 24, py + 13 + Math.sin(t * 5 - 3) * 3, 7, 3); ctx.fill();
+    } else { drawEvilEye(ctx, u.x, oy, 38, 22, t, 0.5, G.player); glow(ctx, u.x, oy, 140 + firing * 80, '#FF3B6B', 0.35 + firing * 0.5); }
+    if (isShielded(u)) {
+      const R = u.r * 2.3, cy = gy - 100;
+      ctx.save();
+      ctx.fillStyle = team ? 'rgba(160,120,255,0.12)' : 'rgba(255,220,120,0.12)'; ctx.beginPath(); ctx.arc(u.x, cy, R, 0, TAU); ctx.fill();
+      ctx.strokeStyle = 'rgba(255,255,255,0.7)'; ctx.lineWidth = 3; ctx.setLineDash([18, 12]); ctx.lineDashOffset = -t * 30; ctx.stroke(); ctx.setLineDash([]);
+      ctx.strokeStyle = 'rgba(255,255,255,0.5)'; ctx.lineWidth = 6; ctx.beginPath(); ctx.arc(u.x, cy, R - 10, Math.PI * 1.1, Math.PI * 1.45); ctx.stroke();
+      ctx.restore();
+    }
+  }
+  return gy - spr.oy + (u.kind === 'base' ? 20 : 4);
+}
+
+/* ---------- the arena: a toy diorama, rendered once ---------- */
 let mapCanvas = null;
 function strokeLanes(g, lw) {
   g.lineCap = 'round'; g.lineJoin = 'round'; g.lineWidth = lw;
   for (const n of LANE_NAMES) { const p = LANES[n]; g.beginPath(); g.moveTo(p[0].x, p[0].y); for (const q of p.slice(1)) g.lineTo(q.x, q.y); g.stroke(); }
 }
+function regionT(x, y) { return clamp(((x - 330) + (2670 - y)) / 4680, 0, 1); }   // 0 = ally corner, 1 = enemy corner
+function drawTree(g, x, y, s, rnd, t) {
+  const evil = t > 0.62 && rnd() < (t - 0.55) * 2.2, blossom = !evil && t < 0.32 && rnd() < 0.22;
+  const pal = evil ? ['#B9A6F0', '#6B4FC0', '#3A2A6E'] : blossom ? ['#FFE0EC', '#FF9DBE', '#D9668F'] : rnd() < 0.5 ? ['#C8F5B4', '#6CC780', '#3C8F58'] : ['#D8F7A8', '#86CF6A', '#4B9A45'];
+  g.fillStyle = 'rgba(30,60,40,0.28)'; ell(g, x + s * 0.35, y + s * 0.55, s * 0.95, s * 0.42); g.fill();
+  g.fillStyle = evil ? '#4A3A5E' : '#8A5A3A'; rr(g, x - s * 0.12, y, s * 0.24, s * 0.55, s * 0.1); g.fill();
+  const blobs = [[0, -s * 0.35, s * 0.72], [-s * 0.42, -s * 0.05, s * 0.5], [s * 0.42, -s * 0.02, s * 0.52]];
+  for (const [dx, dy, r] of blobs) { g.fillStyle = pal[2]; g.beginPath(); g.arc(x + dx, y + dy + r * 0.12, r, 0, TAU); g.fill(); }
+  for (const [dx, dy, r] of blobs) {
+    g.fillStyle = rad(g, x + dx - r * 0.35, y + dy - r * 0.4, r * 0.1, x + dx, y + dy, r, [[0, pal[0]], [0.55, pal[1]], [1, pal[2]]]);
+    g.beginPath(); g.arc(x + dx, y + dy, r, 0, TAU); g.fill();
+  }
+  g.fillStyle = 'rgba(255,255,255,0.35)'; ell(g, x - s * 0.22, y - s * 0.62, s * 0.18, s * 0.1, -0.5); g.fill();
+  if (blossom) for (let i = 0; i < 5; i++) { g.fillStyle = '#FFFFFF'; g.beginPath(); g.arc(x + (rnd() - 0.5) * s * 1.2, y - s * 0.3 + (rnd() - 0.5) * s * 0.8, s * 0.05, 0, TAU); g.fill(); }
+}
+function drawRock(g, x, y, s, t) {
+  const base = t > 0.62 ? '#8C80A8' : '#B8B0A2';
+  g.fillStyle = 'rgba(30,40,40,0.25)'; ell(g, x + s * 0.3, y + s * 0.4, s, s * 0.45); g.fill();
+  g.fillStyle = rad(g, x - s * 0.3, y - s * 0.4, s * 0.1, x, y, s, [[0, '#FFFFFF'], [0.35, base], [1, '#5E5A66']]);
+  ell(g, x, y, s, s * 0.72); g.fill();
+}
 function buildMapCanvas() {
-  const { w, h, laneWidth, baseClear } = CONFIG.map, k = ART.mapRes, rnd = mulberry(1312);
-  const half = laneWidth / 2;
-  const layer = () => { const c = makeCanvas(w * k, h * k), g = c.getContext('2d'); g.scale(k, k); return [c, g]; };
-  // 1) floor: paper with faint territory tints
-  const [F, fg] = layer();
-  fg.fillStyle = COLORS.paper; fg.fillRect(0, 0, w, h);
-  fg.globalCompositeOperation = 'multiply';
-  for (let i = 0; i < 24; i++) {
-    const team = i % 2, lane = LANE_NAMES[i % 3], pts = lanePointsFor(team, lane), L = polyLength(pts);
-    const p = pointAlong(pts, L * rnd() * 0.4);
-    wash(fg, shapePts('circle', 160 + rnd() * 200, p.x + (rnd() - 0.5) * 200, p.y + (rnd() - 0.5) * 200), COLORS.teamLight[team], { rnd, layers: 10, alpha: 0.012, amt: 0.6 });
-  }
-  for (let i = 0; i < 30; i++) wash(fg, shapePts('circle', 120 + rnd() * 220, rnd() * w, rnd() * h), COLORS.paperWarm, { rnd, layers: 8, alpha: 0.018, amt: 0.6 });
-  CONFIG.bases.forEach((b, t) => wash(fg, shapePts('circle', baseClear * 0.75, b.x, b.y), COLORS.teamLight[t], { rnd, layers: 12, alpha: 0.022, amt: 0.5 }));
-  // 2) terrain pigment
-  const [T, tg] = layer();
-  tg.globalCompositeOperation = 'multiply';
-  tg.fillStyle = '#DDEDEB'; tg.fillRect(0, 0, w, h);                         // pale base wash
-  for (let i = 0; i < 110; i++) {
-    const col = COLORS.terrain[Math.floor(rnd() * COLORS.terrain.length)];
-    wash(tg, shapePts('circle', 140 + rnd() * 300, rnd() * w, rnd() * h), col, { rnd, layers: 12, alpha: 0.022, amt: 0.7 });
-  }
-  for (let i = 0; i < 90; i++) {
-    const col = COLORS.terrain[Math.floor(rnd() * 4)];
-    wash(tg, shapePts('circle', 50 + rnd() * 110, rnd() * w, rnd() * h), col, { rnd, layers: 10, alpha: 0.03, amt: 0.75 });
-  }
-  tg.globalCompositeOperation = 'source-over';
-  for (let i = 0; i < 70; i++) wash(tg, shapePts('circle', 30 + rnd() * 70, rnd() * w, rnd() * h), '#ffffff', { rnd, layers: 8, alpha: 0.06, amt: 0.75 });  // light blooms
-  // 3) terrain mask: everything except lanes/bases, with soft irregular edges
-  const [Mk, mg] = layer();
-  mg.fillStyle = '#000'; mg.fillRect(0, 0, w, h);
-  mg.globalCompositeOperation = 'destination-out';
-  mg.shadowColor = '#000'; mg.shadowBlur = 5;
-  mg.strokeStyle = '#000'; strokeLanes(mg, laneWidth);
-  mg.fillStyle = '#000'; for (const b of CONFIG.bases) { mg.beginPath(); mg.arc(b.x, b.y, baseClear, 0, TAU); mg.fill(); }
-  mg.shadowBlur = 3;
-  const edgeBlobs = (cut) => {
-    mg.globalCompositeOperation = cut ? 'destination-out' : 'source-over';
-    for (const n of LANE_NAMES) {
-      const pts = LANES[n], L = polyLength(pts);
-      for (let s = 0; s < L; s += 60) {
-        const p = pointAlong(pts, s), q = pointAlong(pts, Math.min(L, s + 1)), dx = q.x - p.x, dy = q.y - p.y, dl = Math.hypot(dx, dy) || 1;
-        const side = rnd() < 0.5 ? 1 : -1, off = cut ? half + (rnd() - 0.6) * 18 : half + 14 + rnd() * 26;
-        const x = p.x - dy / dl * off * side, y = p.y + dx / dl * off * side;
-        mg.beginPath(); mg.arc(x, y, cut ? 8 + rnd() * 14 : 12 + rnd() * 22, 0, TAU); mg.fill();
-      }
-    }
-  };
-  edgeBlobs(true); edgeBlobs(false);
-  // 4) pigment pools along the terrain edge (soft darker rim, no line)
-  const [R, rg] = layer();
-  rg.strokeStyle = COLORS.terrainRim; rg.fillStyle = COLORS.terrainRim; rg.shadowColor = COLORS.terrainRim; rg.shadowBlur = 7;
-  strokeLanes(rg, laneWidth + 56);
-  for (const b of CONFIG.bases) { rg.beginPath(); rg.arc(b.x, b.y, baseClear + 28, 0, TAU); rg.fill(); }
-  rg.globalCompositeOperation = 'destination-in'; rg.shadowBlur = 0; rg.setTransform(1, 0, 0, 1, 0, 0); rg.drawImage(Mk, 0, 0);
-  // composite: pigment masked to terrain, then rim, onto floor
-  const tgx = T.getContext('2d'); tgx.setTransform(1, 0, 0, 1, 0, 0);
-  // soften the washes: blend with a down/up-scaled (blurred) copy, keeping some edge character
-  for (const div of [3, 6]) {
-    const sm = makeCanvas(T.width / div, T.height / div), sg = sm.getContext('2d');
-    sg.imageSmoothingQuality = 'high'; sg.drawImage(T, 0, 0, sm.width, sm.height);
-    tgx.globalAlpha = 0.45; tgx.imageSmoothingQuality = 'high'; tgx.drawImage(sm, 0, 0, T.width, T.height);
-  }
-  tgx.globalAlpha = 1;
-  tgx.globalAlpha = 0.22; tgx.globalCompositeOperation = 'multiply'; tgx.drawImage(R, 0, 0);
-  tgx.globalAlpha = 1; tgx.globalCompositeOperation = 'destination-in'; tgx.drawImage(Mk, 0, 0);
-  fg.setTransform(1, 0, 0, 1, 0, 0); fg.globalCompositeOperation = 'multiply'; fg.drawImage(T, 0, 0);
+  const { w, h, laneWidth, baseClear } = CONFIG.map, rnd = mulberry(1312);
   mapCanvas = makeCanvas(w, h);
   const m = mapCanvas.getContext('2d');
-  m.imageSmoothingQuality = 'high'; m.drawImage(F, 0, 0, w, h);
+  // floor: warm sand paths
+  m.fillStyle = COLORS.sand; m.fillRect(0, 0, w, h);
+  for (let i = 0; i < 9000; i++) { m.fillStyle = rnd() < 0.5 ? 'rgba(200,160,100,0.18)' : 'rgba(255,255,255,0.25)'; m.fillRect(rnd() * w, rnd() * h, 2 + rnd() * 3, 2 + rnd() * 2); }
+  for (let i = 0; i < 700; i++) {
+    const x = rnd() * w, y = rnd() * h; if (blockedAt(x, y)) continue;
+    const s = 3 + rnd() * 6; m.fillStyle = rad(m, x - s * 0.3, y - s * 0.3, 0, x, y, s, [[0, '#FFFFFF'], [0.4, '#D9C7A8'], [1, '#A89478']]); ell(m, x, y, s, s * 0.7); m.fill();
+  }
+  // plazas at the bases
+  CONFIG.bases.forEach((b, team) => {
+    const R = baseClear - 30;
+    m.fillStyle = team ? '#5C4B8A' : '#F6E6C4'; m.beginPath(); m.arc(b.x, b.y, R, 0, TAU); m.fill();
+    m.strokeStyle = team ? 'rgba(30,15,60,0.35)' : 'rgba(190,150,90,0.4)'; m.lineWidth = 3;
+    for (let rr2 = 70; rr2 < R; rr2 += 55) { m.beginPath(); m.arc(b.x, b.y, rr2, 0, TAU); m.stroke(); }
+    for (let i = 0; i < 24; i++) { const a = i / 24 * TAU; m.beginPath(); m.moveTo(b.x + Math.cos(a) * 70, b.y + Math.sin(a) * 70); m.lineTo(b.x + Math.cos(a) * R, b.y + Math.sin(a) * R); m.stroke(); }
+    m.strokeStyle = team ? '#8C6BE0' : '#FFC23C'; m.lineWidth = 8; m.beginPath(); m.arc(b.x, b.y, R, 0, TAU); m.stroke();
+  });
+  // terrain mask (raised grassy plateaus = impassable)
+  const TM = makeCanvas(w, h), tm = TM.getContext('2d');
+  tm.fillStyle = '#000'; tm.fillRect(0, 0, w, h);
+  tm.globalCompositeOperation = 'destination-out'; tm.strokeStyle = '#000'; tm.fillStyle = '#000';
+  strokeLanes(tm, laneWidth);
+  for (const b of CONFIG.bases) { tm.beginPath(); tm.arc(b.x, b.y, baseClear, 0, TAU); tm.fill(); }
+  // contact shadow on the path, then cliff faces, then the grass top
+  m.save(); m.shadowColor = 'rgba(80,55,25,0.45)'; m.shadowBlur = 36; m.shadowOffsetX = w + 200; m.shadowOffsetY = 26; m.drawImage(TM, -w - 200, 0); m.restore();
+  m.drawImage(tinted(TM, COLORS.cliffDark), 0, 34);
+  m.drawImage(tinted(TM, COLORS.cliff), 0, 18);
+  const top = tinted(TM, COLORS.grass), tg = top.getContext('2d');
+  tg.globalCompositeOperation = 'source-atop';
+  for (let i = 0; i < 500; i++) { tg.fillStyle = rnd() < 0.5 ? 'rgba(255,255,255,0.10)' : 'rgba(40,120,70,0.10)'; tg.beginPath(); tg.arc(rnd() * w, rnd() * h, 40 + rnd() * 160, 0, TAU); tg.fill(); }
+  tg.strokeStyle = 'rgba(50,130,70,0.45)'; tg.lineWidth = 2.2; tg.lineCap = 'round';
+  for (let i = 0; i < 9000; i++) { const x = rnd() * w, y = rnd() * h; tg.beginPath(); tg.moveTo(x - 4, y - 5); tg.lineTo(x, y + 2); tg.lineTo(x + 4, y - 6); tg.stroke(); }
+  const flowerCols = ['#FFFFFF', '#FFD6E5', '#FFE27A', '#CDB8FF'];
+  for (let i = 0; i < 1600; i++) { tg.fillStyle = flowerCols[Math.floor(rnd() * 4)]; const x = rnd() * w, y = rnd() * h; for (let k = 0; k < 5; k++) { const a = k / 5 * TAU; tg.beginPath(); tg.arc(x + Math.cos(a) * 3, y + Math.sin(a) * 3, 2.2, 0, TAU); tg.fill(); } tg.fillStyle = '#FFB81E'; tg.beginPath(); tg.arc(x, y, 1.8, 0, TAU); tg.fill(); }
+  m.drawImage(top, 0, 0);
+  // light rim along the top edge of the plateaus
+  const rim = tinted(TM, 'rgba(255,255,255,0.55)'), rg = rim.getContext('2d');
+  rg.globalCompositeOperation = 'destination-out'; rg.drawImage(TM, 0, 6);
+  m.drawImage(rim, 0, 0);
+  // the Gloom creeps in around the enemy corner; sunshine at home
+  const E = CONFIG.bases[1], A = CONFIG.bases[0];
+  m.save(); m.globalCompositeOperation = 'multiply';
+  m.fillStyle = rad(m, E.x, E.y, 200, E.x, E.y, 1900, [[0, 'rgba(120,80,200,0.75)'], [0.5, 'rgba(170,140,230,0.35)'], [1, 'rgba(255,255,255,0)']]); m.fillRect(0, 0, w, h);
+  m.globalCompositeOperation = 'screen';
+  m.fillStyle = rad(m, A.x, A.y, 100, A.x, A.y, 1500, [[0, 'rgba(255,220,130,0.45)'], [1, 'rgba(255,220,130,0)']]); m.fillRect(0, 0, w, h);
+  m.restore();
+  // trees and rocks on the plateaus, painted back to front
+  const props = [];
+  for (let gy = 40; gy < h; gy += 78) for (let gx = 40; gx < w; gx += 78) {
+    const x = gx + (rnd() - 0.5) * 60, y = gy + (rnd() - 0.5) * 60;
+    if (!blockedAt(x, y) || !blockedAt(x, y + 60) || !blockedAt(x + 50, y) || !blockedAt(x - 50, y) || !blockedAt(x, y - 40)) continue;
+    if (rnd() < 0.12) continue;
+    props.push({ x, y, s: 26 + rnd() * 26, rock: rnd() < 0.1 });
+  }
+  props.sort((a, b) => a.y - b.y);
+  for (const p of props) { const t = regionT(p.x, p.y); p.rock ? drawRock(m, p.x, p.y, p.s * 0.55, t) : drawTree(m, p.x, p.y, p.s, rnd, t); }
+  // map edge vignette
+  m.fillStyle = rad(m, w / 2, h / 2, w * 0.45, w / 2, h / 2, w * 0.75, [[0, 'rgba(0,0,0,0)'], [1, 'rgba(20,40,30,0.35)']]); m.fillRect(0, 0, w, h);
 }
 
-/* ---------- text and soft UI helpers ---------- */
-function setSpacing(c, px) { if ('letterSpacing' in c) c.letterSpacing = px + 'px'; }
-function txt(c, str, x, y, font, color, align = 'left', baseline = 'alphabetic', spacing = 0) {
-  c.font = font; c.fillStyle = color; c.textAlign = align; c.textBaseline = baseline; setSpacing(c, spacing);
-  c.fillText(str, x, y); setSpacing(c, 0);
+/* ---------- juice: particles, floating numbers, screen shake ---------- */
+const FX = { parts: [], nums: [], ghosts: [], shake: 0, lastTime: 0 };
+function shake(n) { FX.shake = Math.min(18, Math.max(FX.shake, n)); }
+function part(p) { if (FX.parts.length < 500) FX.parts.push(p); }
+function burst(x, y, team, n, speed = 160) {
+  const col = team === 0 ? '#FFD45E' : '#B48CFF';
+  for (let i = 0; i < n; i++) { const a = Math.random() * TAU, v = speed * (0.4 + Math.random()); part({ type: 'spark', x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: 0.35 + Math.random() * 0.25, max: 0.6, size: 10 + Math.random() * 10, color: col }); }
 }
-const serif = (size, italic = false) => `${italic ? 'italic ' : ''}400 ${size}px ${FONT_SERIF}`;
-const sans = (size, weight = 500) => `${weight} ${size}px ${FONT_SANS}`;
-function serifText(str, x, y, size, color, align, baseline, italic) { txt(ctx, str, x, y, serif(size, italic), color, align, baseline); }
-function sansText(str, x, y, size, color, align, baseline, spacing = 1.5, weight = 500) { txt(ctx, str, x, y, sans(size, weight), color, align, baseline, spacing); }
-function patch(x, y, w, h, alpha = 0.95) { ctx.save(); ctx.globalAlpha = alpha; ctx.drawImage(SPR.patch, x, y, w, h); ctx.restore(); }
-function brushBar(x, y, w, frac, color) {
-  ctx.save(); ctx.lineCap = 'round';
-  ctx.strokeStyle = COLORS.inkFaint; ctx.lineWidth = 6; ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + w, y); ctx.stroke();
-  if (frac > 0.005) {
-    ctx.globalCompositeOperation = 'multiply'; ctx.strokeStyle = color;
-    ctx.globalAlpha = 0.85; ctx.lineWidth = 6; ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + w * frac, y); ctx.stroke();
-    ctx.globalAlpha = 0.25; ctx.lineWidth = 11; ctx.beginPath(); ctx.moveTo(x + 2, y + 0.5); ctx.lineTo(x + Math.max(2, w * frac - 2), y + 0.5); ctx.stroke();
+function poof(x, y, n, size, color = 'rgba(255,255,255,0.9)') {
+  for (let i = 0; i < n; i++) { const a = Math.random() * TAU, v = 30 + Math.random() * 90; part({ type: 'puff', x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 30, life: 0.5 + Math.random() * 0.4, max: 0.9, size: size * (0.6 + Math.random() * 0.6), color }); }
+}
+function confetti(x, y, n, cols) {
+  for (let i = 0; i < n; i++) { const a = -Math.PI / 2 + (Math.random() - 0.5) * 2.2, v = 180 + Math.random() * 260; part({ type: 'confetti', x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, g: 520, life: 1.1 + Math.random() * 0.6, max: 1.7, size: 5 + Math.random() * 5, color: cols[i % cols.length], rot: Math.random() * TAU, vr: (Math.random() - 0.5) * 16 }); }
+}
+function goo(x, y, n) {
+  for (let i = 0; i < n; i++) { const a = -Math.PI / 2 + (Math.random() - 0.5) * 2.6, v = 120 + Math.random() * 200; part({ type: 'goo', x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, g: 600, life: 0.8 + Math.random() * 0.4, max: 1.2, size: 4 + Math.random() * 7, color: Math.random() < 0.5 ? '#7E4CF2' : '#A88BFF' }); }
+}
+const unitTopY = u => u.isStructure ? u.y - (u.kind === 'base' ? 120 : 70) : u.y - u.r * 1.5;
+HOOKS.onHit.push((src, tgt, amt, kind) => {
+  const y = unitTopY(tgt) + (tgt.isStructure ? 30 : 12);
+  burst(tgt.x, y, src.team, kind === 'basic' ? (src.isMinion ? 2 : 5) : 12);
+  if ((tgt === G.player || src === G.player) && FX.nums.length < 24) {
+    const toPlayer = tgt === G.player;
+    FX.nums.push({ x: tgt.x + (Math.random() - 0.5) * 20, y: y - 14, vy: -70, life: 0.9, max: 0.9, text: String(Math.round(amt)), color: toPlayer ? COLORS.danger : kind === 'basic' ? '#FFFFFF' : COLORS.teamLight[src.team], size: kind === 'basic' ? 17 : 24 });
   }
-  ctx.restore();
+  if (tgt === G.player) shake(src.isStructure ? 6 : 3.5);
+});
+HOOKS.onDeath.push((u) => {
+  const y = unitTopY(u) + 20;
+  if (u.isStructure) { poof(u.x, u.y - 40, 22, 40, 'rgba(235,225,210,0.95)'); burst(u.x, u.y - 60, 1 - u.team, 30, 300); shake(16); confetti(u.x, u.y - 60, 40, u.team === 1 ? ['#FFC23C', '#FF7E5A', '#3DDC97', '#FFFFFF'] : ['#7E4CF2', '#2E1B5B', '#A88BFF']); }
+  else if (u.team === 1) { goo(u.x, y, u.kind === 'hero' ? 26 : 9); poof(u.x, y, u.kind === 'hero' ? 10 : 4, u.kind === 'hero' ? 26 : 14, 'rgba(200,180,255,0.9)'); }
+  else { poof(u.x, y, u.kind === 'hero' ? 12 : 5, u.kind === 'hero' ? 28 : 15); burst(u.x, y, 0, u.kind === 'hero' ? 18 : 6, 200); }
+  if (u.kind === 'hero') shake(8);
+});
+HOOKS.onAbility.push((type, x, y, team, extra) => {
+  if (type === 'E') { const R = CONFIG.abilities.E.radius; for (let i = 0; i < 26; i++) { const a = i / 26 * TAU; part({ type: 'spark', x: x + Math.cos(a) * R * 0.3, y: y - 10 + Math.sin(a) * R * 0.2, vx: Math.cos(a) * 420, vy: Math.sin(a) * 300, life: 0.4, max: 0.4, size: 16, color: team ? '#B48CFF' : '#FFD45E' }); } if (team === 0) shake(5); }
+  else if (type === 'Q') burst(x, y - 20, team, 16, 260);
+  else if (type === 'W') { poof(extra.sx, extra.sy + 10, 6, 16, 'rgba(240,225,195,0.9)'); poof(x, y + 10, 4, 14, 'rgba(240,225,195,0.9)'); }
+});
+function updateFX(dt) {
+  if (G.time + 0.5 < FX.lastTime) { FX.parts.length = 0; FX.nums.length = 0; FX.ghosts.length = 0; }
+  FX.lastTime = G.time;
+  for (const p of FX.parts) { p.life -= dt; p.x += p.vx * dt; p.y += p.vy * dt; if (p.g) p.vy += p.g * dt; else { p.vx *= 1 - 3 * dt; p.vy *= 1 - 3 * dt; } if (p.vr) p.rot += p.vr * dt; }
+  FX.parts = FX.parts.filter(p => p.life > 0);
+  for (const n of FX.nums) { n.life -= dt; n.y += n.vy * dt; n.vy *= 1 - 2 * dt; }
+  FX.nums = FX.nums.filter(n => n.life > 0);
+  for (const g of FX.ghosts) g.life -= dt;
+  FX.ghosts = FX.ghosts.filter(g => g.life > 0);
+  FX.shake = Math.max(0, FX.shake - dt * 40);
+}
+function drawParticles() {
+  for (const p of FX.parts) {
+    const k = p.life / p.max;
+    if (p.type === 'spark') glow(ctx, p.x, p.y, p.size * (0.5 + k), p.color, k);
+    else if (p.type === 'puff') { ctx.globalAlpha = k * 0.85; ctx.fillStyle = p.color; ctx.beginPath(); ctx.arc(p.x, p.y, p.size * (1.4 - k * 0.6), 0, TAU); ctx.fill(); ctx.globalAlpha = 1; }
+    else if (p.type === 'confetti') { ctx.save(); ctx.globalAlpha = Math.min(1, k * 2); ctx.translate(p.x, p.y); ctx.rotate(p.rot); ctx.fillStyle = p.color; ctx.fillRect(-p.size / 2, -p.size / 4, p.size, p.size / 2); ctx.restore(); }
+    else if (p.type === 'goo') { ctx.globalAlpha = Math.min(1, k * 2); ctx.fillStyle = p.color; ctx.beginPath(); ctx.arc(p.x, p.y, p.size, 0, TAU); ctx.fill(); ctx.fillStyle = 'rgba(255,255,255,0.6)'; ctx.beginPath(); ctx.arc(p.x - p.size * 0.3, p.y - p.size * 0.3, p.size * 0.3, 0, TAU); ctx.fill(); ctx.globalAlpha = 1; }
+  }
 }
 
 /* ---------- world drawing ---------- */
-function drawHpBar(x, y, w, frac, team) {
-  ctx.save(); ctx.globalCompositeOperation = 'source-over'; ctx.lineCap = 'round';
-  ctx.strokeStyle = 'rgba(248,244,236,0.85)'; ctx.lineWidth = 7; ctx.beginPath(); ctx.moveTo(x - w / 2, y); ctx.lineTo(x + w / 2, y); ctx.stroke();
-  ctx.strokeStyle = COLORS.inkFaint; ctx.lineWidth = 4; ctx.beginPath(); ctx.moveTo(x - w / 2, y); ctx.lineTo(x + w / 2, y); ctx.stroke();
-  ctx.strokeStyle = COLORS.team[team]; ctx.globalAlpha = 0.9;
-  if (frac > 0.01) { ctx.beginPath(); ctx.moveTo(x - w / 2, y); ctx.lineTo(x - w / 2 + w * clamp(frac, 0, 1), y); ctx.stroke(); }
-  ctx.restore();
+function motion(u, dt) {
+  const dx = u.x - (u._lx ?? u.x), dy = u.y - (u._ly ?? u.y);
+  u._lx = u.x; u._ly = u.y;
+  const sp = dt > 0 ? Math.hypot(dx, dy) / dt : 0;
+  u._mv = (u._mv || 0) * 0.75 + (sp > 25 ? 0.25 : 0);
+  if (u.dash && Math.random() < 0.7) FX.ghosts.push({ kind: u.kind, team: u.team, x: u.x, y: u.y, face: u.face, life: 0.25, id: u.id });
+  return u._mv;
 }
-function drawUnit(u) {
-  const t = u.team, v = u.id % ART.variants;
-  ctx.globalCompositeOperation = 'multiply';
-  if (u.kind === 'base') {
-    if (u.alive) {
-      drawSprite(ctx, SPR.base[t], u.x, u.y, u.r * 4.4);
-      if (isShielded(u)) drawSprite(ctx, SPR.ring[t], u.x, u.y, u.r * 4.2, u.r * 4.2, G.time * 0.3, 0.45 + 0.15 * Math.sin(G.time * 2.5));
-    } else drawSprite(ctx, SPR.dead, u.x, u.y, u.r * 3.6, u.r * 3.6, 0, 0.6);
-  } else if (u.kind === 'tower') {
-    if (u.alive) drawSprite(ctx, SPR.tower[t][v], u.x, u.y, u.r * 3);
-    else drawSprite(ctx, SPR.dead, u.x, u.y, u.r * 2.6, u.r * 2.6, 0, 0.55);
-  } else if (u.kind === 'hero') {
-    if (u.isPlayer) drawSprite(ctx, SPR.ring[0], u.x, u.y, u.r * 3.4, u.r * 3.4, G.time * 0.6, 0.35);
-    drawSprite(ctx, SPR.hero[t][v], u.x, u.y, u.r * 3);
-    drawSprite(ctx, SPR.drop[t], u.x + Math.cos(u.face) * u.r * 1.05, u.y + Math.sin(u.face) * u.r * 1.05, u.r * 1.2, u.r * 1.2, u.face, 0.9);
-  } else if (u.kind === 'melee') {
-    drawSprite(ctx, SPR.melee[t][v], u.x, u.y, u.r * 3, u.r * 3, u.face);
-  } else {
-    drawSprite(ctx, SPR.ranged[t][v], u.x, u.y, u.r * 3, u.r * 3, 0);
-  }
-  if (u.hitFlash > 0 && u.alive) drawSprite(ctx, SPR.bloom[2][u.id % 4], u.x, u.y, u.r * 2.8, u.r * 2.8, u.id, 0.55 * u.hitFlash / 0.12);
+function pill(c, x, y, w, h, frac, color, dark) {
+  c.fillStyle = 'rgba(30,25,50,0.55)'; rr(c, x - 1.5, y - 1.5, w + 3, h + 3, (h + 3) / 2); c.fill();
+  c.fillStyle = 'rgba(255,255,255,0.25)'; rr(c, x, y, w, h, h / 2); c.fill();
+  if (frac > 0.01) { c.fillStyle = lin(c, 0, y, 0, y + h, [[0, '#FFFFFF'], [0.25, color], [1, dark]]); rr(c, x, y, Math.max(h, w * clamp(frac, 0, 1)), h, h / 2); c.fill(); }
 }
-function drawProjectile(p) {
-  const t = p.team;
+function drawHpBar(x, y, w, frac, team, big) {
+  const h = big ? 8 : 6;
+  pill(ctx, x - w / 2, y, w, h, frac, team === 0 ? '#5BE08C' : '#FF5C7A', team === 0 ? '#22A45A' : '#C81E45');
+}
+function drawProjectile(p, t) {
+  const y = p.y - 22, team = p.team;
   if (p.kind === 'q') {
-    const a = Math.atan2(p.vy, p.vx), c = Math.cos(a), s = Math.sin(a);
-    for (let i = 3; i >= 1; i--) drawSprite(ctx, SPR.drop[t], p.x - c * i * 16, p.y - s * i * 16, 30 - i * 5, 30 - i * 5, a, 0.5 - i * 0.12);
-    drawSprite(ctx, SPR.bloom[t][1], p.x, p.y, p.r * 3.4, p.r * 3.4, a, 0.95);
+    if (Math.random() < 0.8) part({ type: 'spark', x: p.x + (Math.random() - 0.5) * 14, y: y + (Math.random() - 0.5) * 14, vx: -p.vx * 0.08, vy: -p.vy * 0.08, life: 0.35, max: 0.35, size: 14, color: team ? '#B48CFF' : '#FFD45E' });
+    glow(ctx, p.x, y, 90, team ? '#8A4CFF' : '#FFB81E', 0.9);
+    if (team === 0) { ctx.fillStyle = lin(ctx, p.x, y - 18, p.x, y + 18, [[0, '#FFFBE0'], [1, '#FFB000']]); starPath(ctx, p.x, y, 19, 8.5, 5, t * 8); ctx.fill(); ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.stroke(); }
+    else { ctx.fillStyle = rad(ctx, p.x - 4, y - 4, 1, p.x, y, 16, [[0, '#E9DDFF'], [0.5, '#7E4CF2'], [1, '#2E1B5B']]); starPath(ctx, p.x, y, 18, 11, 8, t * 6); ctx.fill(); }
   } else if (p.style === 'tower' || p.style === 'base') {
-    drawSprite(ctx, SPR.drop[t], p.x, p.y, 26, 26, G.time * 4, 0.95);
+    glow(ctx, p.x, y - 40, 60, team ? '#FF3B6B' : '#FFC23C', 1);
+    ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(p.x, y - 40, 6, 0, TAU); ctx.fill();
+    if (Math.random() < 0.5) part({ type: 'spark', x: p.x, y: y - 40, vx: 0, vy: 0, life: 0.25, max: 0.25, size: 18, color: team ? '#FF6B8E' : '#FFD45E' });
+  } else if (p.style === 'hero') {
+    glow(ctx, p.x, y, 40, team ? '#8A4CFF' : '#FFC23C', 0.9);
+    ctx.fillStyle = team ? '#E9DDFF' : '#FFF6C8'; starPath(ctx, p.x, y, 8, 3.5, 4, t * 10); ctx.fill();
   } else {
-    drawSprite(ctx, SPR.drop[t], p.x, p.y, p.style === 'hero' ? 18 : 13, p.style === 'hero' ? 18 : 13, 0, 0.9);
+    glow(ctx, p.x, y, 26, team ? '#8A4CFF' : '#4CF2C2', 0.9);
+    ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(p.x, y, 3, 0, TAU); ctx.fill();
   }
 }
-function drawEffect(e) {
-  const k = e.t / e.dur, t = e.team, rot = (e.x * 13 + e.y * 7) % TAU;
-  if (e.type === 'slash') drawSprite(ctx, SPR.drop[2], e.x, e.y, 14 + k * 10, 14 + k * 10, rot, 0.5 * (1 - k));
-  else if (e.type === 'qhit') drawSprite(ctx, SPR.bloom[t][2], e.x, e.y, 50 + k * 90, 50 + k * 90, rot, 0.9 * (1 - k));
-  else if (e.type === 'fizzle') drawSprite(ctx, SPR.drop[t], e.x, e.y, 18 + k * 16, 18 + k * 16, rot, 0.7 * (1 - k));
-  else if (e.type === 'streak') {
-    const a = Math.atan2(e.y2 - e.y, e.x2 - e.x), len = Math.hypot(e.x2 - e.x, e.y2 - e.y) + 60;
-    drawSprite(ctx, SPR.stroke[t], (e.x + e.x2) / 2, (e.y + e.y2) / 2, len, 56, a, 0.85 * (1 - k));
-  } else if (e.type === 'ering') {
-    const R = e.r * (0.35 + 0.65 * Math.sqrt(k)) * 2.5;
-    drawSprite(ctx, SPR.ring[t], e.x, e.y, R, R, rot, 0.95 * (1 - k * 0.8));
+function drawGroundEffect(e) {
+  const k = e.t / e.dur;
+  if (e.type === 'ering') {
+    const R = e.r * (0.3 + 0.7 * Math.sqrt(k));
+    ctx.save(); ctx.globalAlpha = 1 - k;
+    ctx.fillStyle = e.team ? 'rgba(126,76,242,0.18)' : 'rgba(255,184,30,0.2)'; ell(ctx, e.x, e.y + 8, R, R * 0.62); ctx.fill();
+    ctx.strokeStyle = '#fff'; ctx.lineWidth = 8 * (1 - k) + 2; ell(ctx, e.x, e.y + 8, R, R * 0.62); ctx.stroke();
+    ctx.strokeStyle = e.team ? '#7E4CF2' : '#FFB81E'; ctx.lineWidth = 4; ell(ctx, e.x, e.y + 8, R * 0.9, R * 0.56); ctx.stroke();
+    ctx.restore();
   } else if (e.type === 'mark') {
-    if (e.attack) drawSprite(ctx, SPR.ring[0], e.x, e.y, 46 - k * 16, 46 - k * 16, 0, 0.8 * (1 - k));
-    else drawSprite(ctx, SPR.drop[2], e.x, e.y, 16 + k * 10, 16 + k * 10, 0, 0.6 * (1 - k));
+    ctx.save(); ctx.globalAlpha = 1 - k; ctx.strokeStyle = e.attack ? COLORS.danger : '#3DDC97'; ctx.lineWidth = 3;
+    const R = 18 * (1 - k * 0.5); ell(ctx, e.x, e.y, R, R * 0.6); ctx.stroke();
+    ell(ctx, e.x, e.y, R * 0.45, R * 0.27); ctx.stroke(); ctx.restore();
+  } else if (e.type === 'streak') {
+    ctx.save(); ctx.globalAlpha = (1 - k) * 0.8; ctx.lineCap = 'round';
+    const a = Math.atan2(e.y2 - e.y, e.x2 - e.x), nx = -Math.sin(a), ny = Math.cos(a);
+    for (let i = -2; i <= 2; i++) { ctx.strokeStyle = i % 2 ? '#fff' : (e.team ? '#B48CFF' : '#FFD45E'); ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(e.x + nx * i * 9, e.y - 20 + ny * i * 9); ctx.lineTo(e.x2 + nx * i * 9 - Math.cos(a) * 30, e.y2 - 20 + ny * i * 9 - Math.sin(a) * 30); ctx.stroke(); }
+    ctx.restore();
   }
 }
-function drawThreatRanges() {
+function drawAirEffect(e) {
+  const k = e.t / e.dur;
+  if (e.type === 'slash') {
+    ctx.save(); ctx.globalAlpha = 1 - k; ctx.strokeStyle = '#fff'; ctx.lineWidth = 4; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.arc(e.x, e.y - 18, 12 + k * 6, -2.4, -0.6); ctx.stroke(); ctx.restore();
+  } else if (e.type === 'qhit') {
+    ctx.save(); ctx.globalAlpha = 1 - k;
+    ctx.fillStyle = '#fff'; starPath(ctx, e.x, e.y - 22, 26 + k * 30, 10 + k * 10, 8, k); ctx.fill();
+    ctx.strokeStyle = e.team ? '#7E4CF2' : '#FFB81E'; ctx.lineWidth = 5; ctx.beginPath(); ctx.arc(e.x, e.y - 22, 20 + k * 50, 0, TAU); ctx.stroke();
+    ctx.restore();
+  } else if (e.type === 'fizzle') {
+    ctx.save(); ctx.globalAlpha = (1 - k) * 0.8; ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(e.x, e.y - 22, 8 + k * 14, 0, TAU); ctx.fill(); ctx.restore();
+  }
+}
+function drawThreatRanges(t) {
   const p = G.player;
   if (!isActive(p)) return;
-  ctx.save(); ctx.globalCompositeOperation = 'multiply'; ctx.lineCap = 'round';
   for (const s of G.units) {
     if (!s.isStructure || !s.alive || s.team === p.team) continue;
     const d = dist(p, s);
     if (d > s.range + 380) continue;
     const shooting = s.target === p, near = clamp(1 - (d - s.range) / 380, 0, 1);
-    ctx.strokeStyle = shooting ? COLORS.ink : COLORS.team[s.team];
-    ctx.globalAlpha = shooting ? 0.16 : 0.1 * near + 0.03;
-    ctx.lineWidth = shooting ? 26 : 18; ctx.beginPath(); ctx.arc(s.x, s.y, s.range - 9, 0, TAU); ctx.stroke();
-    ctx.globalAlpha = shooting ? 0.35 : 0.22 * near;
-    ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(s.x, s.y, s.range, 0, TAU); ctx.stroke();
-    if (shooting) { ctx.globalAlpha = 0.22; ctx.lineWidth = 7; ctx.beginPath(); ctx.moveTo(s.x, s.y); ctx.lineTo(p.x, p.y); ctx.stroke(); }
+    ctx.save();
+    ctx.fillStyle = `rgba(255,77,109,${shooting ? 0.13 : 0.05 * near})`; ctx.beginPath(); ctx.arc(s.x, s.y, s.range, 0, TAU); ctx.fill();
+    ctx.strokeStyle = `rgba(255,77,109,${shooting ? 0.9 : 0.55 * near})`; ctx.lineWidth = shooting ? 5 : 3;
+    if (!shooting) { ctx.setLineDash([16, 12]); ctx.lineDashOffset = -t * 20; }
+    ctx.beginPath(); ctx.arc(s.x, s.y, s.range, 0, TAU); ctx.stroke();
+    ctx.restore();
+    if (shooting) {
+      const oy = s.y + s.r * 0.45 + STRUCT[s.kind][s.team].orbY;
+      ctx.save(); ctx.strokeStyle = 'rgba(255,59,107,0.55)'; ctx.lineWidth = 4; ctx.setLineDash([10, 8]); ctx.lineDashOffset = -t * 60;
+      ctx.beginPath(); ctx.moveTo(s.x, oy); ctx.lineTo(p.x, p.y - 20); ctx.stroke(); ctx.restore();
+    }
   }
-  ctx.restore();
   if (p.recall) {
     const k = 1 - p.recall.t / CONFIG.player.recallTime;
-    ctx.save(); ctx.strokeStyle = COLORS.team[0]; ctx.lineCap = 'round'; ctx.globalAlpha = 0.75; ctx.lineWidth = 6;
-    ctx.beginPath(); ctx.arc(p.x, p.y, p.r + 20, -Math.PI / 2, -Math.PI / 2 + TAU * k); ctx.stroke(); ctx.restore();
+    glow(ctx, p.x, p.y - 10, 120 + k * 60, '#FFD45E', 0.4 + k * 0.4);
+    ctx.save(); ctx.strokeStyle = '#FFD45E'; ctx.lineCap = 'round'; ctx.lineWidth = 6;
+    ctx.beginPath(); ctx.ellipse(p.x, p.y + 10, 40, 24, 0, -Math.PI / 2, -Math.PI / 2 + TAU * k); ctx.stroke(); ctx.restore();
   }
 }
-function drawWorld() {
-  const cam = G.cam;
+function drawWorld(dt) {
+  const cam = G.cam, t = G.time;
+  updateFX(dt);
+  const sx = (Math.random() - 0.5) * FX.shake, sy = (Math.random() - 0.5) * FX.shake;
+  ctx.fillStyle = COLORS.bg; ctx.fillRect(0, 0, view.w, view.h);
+  ctx.save(); ctx.translate(sx, sy);
   ctx.drawImage(mapCanvas, cam.x, cam.y, view.w, view.h, 0, 0, view.w, view.h);
   drawInkLayer();
-  ctx.save(); ctx.translate(-cam.x, -cam.y);
-  const onScreen = u => u.x + 160 > cam.x && u.x - 160 < cam.x + view.w && u.y + 160 > cam.y && u.y - 160 < cam.y + view.h;
-  const order = { base: 0, tower: 1, melee: 2, ranged: 2, hero: 3 };
-  const vis = G.units.filter(u => onScreen(u) && !(u.kind === 'hero' && u.dead)).sort((a, b) => order[a.kind] - order[b.kind]);
-  drawThreatRanges();
-  for (const u of vis) drawUnit(u);
-  ctx.globalCompositeOperation = 'multiply';
-  for (const p of G.projectiles) drawProjectile(p);
-  for (const e of G.effects) drawEffect(e);
-  ctx.globalCompositeOperation = 'source-over';
-  for (const u of vis) if (u.alive && (u.kind === 'hero' || u.hp < u.maxHp - 0.5)) {
-    const w = u.kind === 'base' ? 120 : u.kind === 'tower' ? 66 : u.kind === 'hero' ? 54 : 24;
-    drawHpBar(u.x, u.y - u.r - (u.kind === 'base' ? 40 : u.kind === 'tower' ? 22 : 14), w, u.hp / u.maxHp, u.team);
+  ctx.translate(-cam.x, -cam.y);
+  const pad = 260, onScreen = u => u.x + pad > cam.x && u.x - pad < cam.x + view.w && u.y + pad > cam.y && u.y - pad < cam.y + view.h + 60;
+  for (const e of G.effects) if (e.type === 'ering' || e.type === 'mark' || e.type === 'streak') drawGroundEffect(e);
+  drawThreatRanges(t);
+  const p = G.player;
+  if (isActive(p)) {
+    ctx.save(); ctx.strokeStyle = 'rgba(255,214,90,0.95)'; ctx.lineWidth = 3; ctx.setLineDash([10, 8]); ctx.lineDashOffset = -t * 20;
+    ell(ctx, p.x, p.y + p.r * 0.45, p.r * 1.6, p.r * 0.75); ctx.stroke(); ctx.restore();
+  }
+  const e = G.enemyHero;
+  if (isActive(e)) glow(ctx, e.x, e.y + 6, 110, '#7A3CFF', 0.35);
+  const items = [];
+  for (const u of G.units) { if (u.kind === 'hero' && u.dead) continue; const mv = motion(u, dt); if (onScreen(u)) items.push({ u, y: u.y, mv }); }
+  for (const g of FX.ghosts) items.push({ ghost: g, y: g.y });
+  items.sort((a, b) => a.y - b.y);
+  const bars = [];
+  for (const it of items) {
+    if (it.ghost) { const g = it.ghost; drawCharacter(ctx, g.kind, g.team, g.x, g.y, CONFIG.hero.radius, { scale: 1.35, face: g.face, id: g.id, alpha: g.life * 1.6, moving: 1 }); continue; }
+    const u = it.u;
+    let top;
+    if (u.isStructure) top = drawStructure(u, t);
+    else {
+      const el = u.atkCd - u.atkT;
+      top = drawCharacter(ctx, u.kind, u.team, u.x, u.y, u.r, { scale: u.kind === 'hero' ? 1.35 : 1.2, face: u.face, id: u.id, moving: it.mv, atk: el >= 0 && el < 0.25 ? el / 0.25 : -1, flash: u.hitFlash > 0 ? u.hitFlash / 0.12 : 0, wave: u === p && it.mv < 0.1 && !u.order });
+    }
+    if (u.alive && (u.kind === 'hero' || u.hp < u.maxHp - 0.5)) bars.push([u, top]);
+  }
+  for (const pr of G.projectiles) drawProjectile(pr, t);
+  for (const ef of G.effects) if (ef.type === 'slash' || ef.type === 'qhit' || ef.type === 'fizzle') drawAirEffect(ef);
+  drawParticles();
+  for (const [u, top] of bars) {
+    const w = u.kind === 'base' ? 130 : u.kind === 'tower' ? 76 : u.kind === 'hero' ? 62 : 28;
+    drawHpBar(u.x, top - 12, w, u.hp / u.maxHp, u.team, u.kind === 'hero');
+    if (u.kind === 'hero') {
+      ctx.save(); ctx.font = font(12, 800); ctx.textAlign = 'center'; ctx.lineJoin = 'round';
+      ctx.strokeStyle = 'rgba(30,25,50,0.8)'; ctx.lineWidth = 3.5; ctx.strokeText(NAMES[u.team], u.x, top - 17);
+      ctx.fillStyle = u.team ? '#E2D4FF' : '#FFF1C2'; ctx.fillText(NAMES[u.team], u.x, top - 17); ctx.restore();
+    }
+  }
+  for (const n of FX.nums) {
+    const k = n.life / n.max, s = n.size * (k > 0.8 ? 1 + (k - 0.8) * 2.5 : 1);
+    ctx.save(); ctx.globalAlpha = Math.min(1, k * 2.5); outlined(ctx, n.text, n.x, n.y, s, n.color, { sw: s * 0.22, shadow: false }); ctx.restore();
   }
   ctx.restore();
 }
@@ -1234,13 +1540,23 @@ function updateCamera(dt) {
 }
 
 /* ---------- HUD / MENU ---------- */
-const UI = { buttons: [], minimap: { x: 0, y: 0, s: 200 }, miniCanvas: null, hudRects: [] };
-function button(x, y, w, h, label, action, size = 30, selected = false) {
-  const m = G.mouse, hover = m.sx >= x && m.sx <= x + w && m.sy >= y && m.sy <= y + h, on = hover || selected;
-  ctx.save(); ctx.globalCompositeOperation = 'multiply';
-  ctx.globalAlpha = on ? 0.85 : 0.32; ctx.drawImage(SPR.stroke[0], x - w * 0.1, y - h * 0.2, w * 1.2, h * 1.4);
+const UI = { buttons: [], minimap: { x: 0, y: 0, s: 190 }, miniCanvas: null, hudRects: [] };
+function panel(x, y, w, h, r = 18, alpha = 0.94) {
+  ctx.save(); ctx.shadowColor = 'rgba(30,25,50,0.28)'; ctx.shadowBlur = 18; ctx.shadowOffsetY = 6;
+  ctx.fillStyle = `rgba(255,255,255,${alpha})`; rr(ctx, x, y, w, h, r); ctx.fill(); ctx.restore();
+}
+function button(x, y, w, h, label, action, o = {}) {
+  const m = G.mouse, hover = m.sx >= x && m.sx <= x + w && m.sy >= y && m.sy <= y + h;
+  const on = hover || o.selected, size = o.size || 26, primary = o.primary;
+  const lift = hover ? -3 : 0;
+  ctx.save();
+  ctx.fillStyle = primary ? '#C46A00' : on ? '#5B3DB8' : 'rgba(30,25,50,0.35)'; rr(ctx, x, y + 6, w, h, h / 2); ctx.fill();
+  ctx.fillStyle = primary ? lin(ctx, 0, y + lift, 0, y + h + lift, [[0, '#FFE680'], [0.5, '#FFC23C'], [1, '#FF9E1B']])
+    : on ? lin(ctx, 0, y + lift, 0, y + h + lift, [[0, '#B79CFF'], [1, '#7E4CF2']]) : 'rgba(255,255,255,0.95)';
+  rr(ctx, x, y + lift, w, h, h / 2); ctx.fill();
+  ctx.fillStyle = 'rgba(255,255,255,0.45)'; rr(ctx, x + h * 0.3, y + lift + 4, w - h * 0.6, h * 0.3, h * 0.15); ctx.fill();
+  text(ctx, label, x + w / 2, y + h / 2 + lift + 1, size, primary ? '#5A2E00' : on ? '#FFFFFF' : COLORS.ink, 'center', 'middle', 900);
   ctx.restore();
-  serifText(label, x + w / 2, y + h / 2 + 2, size, COLORS.ink, 'center', 'middle', true);
   UI.buttons.push({ x, y, w, h, action });
 }
 const baseOf = team => G.units.find(v => v.kind === 'base' && v.team === team);
@@ -1249,209 +1565,257 @@ function buildMinimap() {
   UI.miniCanvas = makeCanvas(s, s);
   const g = UI.miniCanvas.getContext('2d');
   g.imageSmoothingQuality = 'high'; g.drawImage(mapCanvas, 0, 0, s, s);
-  g.globalCompositeOperation = 'destination-in'; g.drawImage(deckleMask(s, s, 77), 0, 0);
 }
 function drawMinimap() {
-  const s = UI.minimap.s, x = view.w - s - 26, y = view.h - s - 26;
+  const s = UI.minimap.s, x = view.w - s - 22, y = view.h - s - 22, k = s / CONFIG.map.w;
   UI.minimap.x = x; UI.minimap.y = y;
-  const k = s / CONFIG.map.w;
-  patch(x - 46, y - 40, s + 92, s + 80, 0.9);
+  panel(x - 8, y - 8, s + 16, s + 16, 22);
+  ctx.save(); rr(ctx, x, y, s, s, 16); ctx.clip();
   ctx.drawImage(UI.miniCanvas, x, y, s, s);
-  ctx.save(); ctx.globalCompositeOperation = 'multiply';
   for (const u of G.units) {
     const px = x + u.x * k, py = y + u.y * k;
     if (u.isStructure) {
-      if (u.alive) drawSprite(ctx, SPR.drop[u.team], px, py, u.kind === 'base' ? 24 : 14);
-      else drawSprite(ctx, SPR.drop[2], px, py, 9, 9, 0, 0.6);
-    } else if (u.kind === 'hero') { if (!u.dead) { drawSprite(ctx, SPR.drop[u.team], px, py, 20); if (u.isPlayer) drawSprite(ctx, SPR.ring[0], px, py, 26, 26, 0, 0.6); } }
-    else if (u.alive) { ctx.fillStyle = COLORS.team[u.team]; ctx.globalAlpha = 0.7; ctx.beginPath(); ctx.arc(px, py, 1.7, 0, TAU); ctx.fill(); ctx.globalAlpha = 1; }
+      const sz = u.kind === 'base' ? 14 : 8;
+      if (u.alive) { ctx.fillStyle = COLORS.team[u.team]; rr(ctx, px - sz / 2, py - sz / 2, sz, sz, 3); ctx.fill(); ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5; ctx.stroke(); }
+      else { ctx.strokeStyle = 'rgba(30,25,50,0.6)'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(px - 3, py - 3); ctx.lineTo(px + 3, py + 3); ctx.moveTo(px + 3, py - 3); ctx.lineTo(px - 3, py + 3); ctx.stroke(); }
+    } else if (u.kind === 'hero') {
+      if (!u.dead) { ctx.fillStyle = COLORS.team[u.team]; ctx.beginPath(); ctx.arc(px, py, 6, 0, TAU); ctx.fill(); ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.stroke(); }
+    } else if (u.alive) { ctx.fillStyle = u.team ? '#5A2ECF' : '#FF8E3C'; ctx.beginPath(); ctx.arc(px, py, 2, 0, TAU); ctx.fill(); }
   }
+  ctx.strokeStyle = 'rgba(255,255,255,0.9)'; ctx.lineWidth = 1.5; rr(ctx, x + G.cam.x * k, y + G.cam.y * k, view.w * k, view.h * k, 3); ctx.stroke();
   ctx.restore();
-  ctx.save(); ctx.strokeStyle = COLORS.inkSoft; ctx.globalAlpha = 0.5; ctx.lineWidth = 1.2;
-  ctx.strokeRect(x + G.cam.x * k, y + G.cam.y * k, view.w * k, view.h * k); ctx.restore();
 }
-function drawAbility(x, y, size, key, label, cd, maxCd, disabled) {
-  const cx = x + size / 2, cy = y + size / 2;
-  ctx.save(); ctx.globalAlpha = disabled ? 0.35 : 1;
-  ctx.globalCompositeOperation = 'multiply'; ctx.drawImage(SPR.abil, cx - size * 0.75, cy - size * 0.75, size * 1.5, size * 1.5);
-  ctx.globalCompositeOperation = 'source-over';
+function abilityIcon(type, cx, cy, s, color) {
+  ctx.save(); ctx.fillStyle = color; ctx.strokeStyle = color; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  if (type === 'Q') { starPath(ctx, cx, cy, s * 0.5, s * 0.22); ctx.fill(); }
+  else if (type === 'W') { ctx.lineWidth = s * 0.16; for (const o of [-0.22, 0.12]) { ctx.beginPath(); ctx.moveTo(cx + (o - 0.14) * s, cy - s * 0.3); ctx.lineTo(cx + (o + 0.16) * s, cy); ctx.lineTo(cx + (o - 0.14) * s, cy + s * 0.3); ctx.stroke(); } }
+  else { ctx.beginPath(); ctx.arc(cx, cy, s * 0.18, 0, TAU); ctx.fill(); ctx.lineWidth = s * 0.1; for (let i = 0; i < 8; i++) { const a = i / 8 * TAU; ctx.beginPath(); ctx.moveTo(cx + Math.cos(a) * s * 0.3, cy + Math.sin(a) * s * 0.3); ctx.lineTo(cx + Math.cos(a) * s * 0.48, cy + Math.sin(a) * s * 0.48); ctx.stroke(); } }
+  ctx.restore();
+}
+function drawAbility(cx, cy, size, key, label, cd, maxCd, disabled, t) {
+  const R = size / 2, ready = cd <= 0 && !disabled;
+  ctx.save();
+  if (ready) glow(ctx, cx, cy, size * 1.7, '#FFC23C', 0.35 + 0.15 * Math.sin(t * 4));
+  ctx.fillStyle = 'rgba(30,25,50,0.35)'; ctx.beginPath(); ctx.arc(cx, cy + 4, R, 0, TAU); ctx.fill();
+  ctx.fillStyle = ready ? rad(ctx, cx - R * 0.3, cy - R * 0.4, 2, cx, cy, R, [[0, '#FFF3B0'], [0.5, '#FFC23C'], [1, '#F08A00']]) : rad(ctx, cx - R * 0.3, cy - R * 0.4, 2, cx, cy, R, [[0, '#F2EFF8'], [1, '#B9B4C9']]);
+  ctx.beginPath(); ctx.arc(cx, cy, R, 0, TAU); ctx.fill();
+  ctx.strokeStyle = '#fff'; ctx.lineWidth = 4; ctx.stroke();
+  abilityIcon(key, cx, cy, size * 0.62, ready ? '#7A3B00' : 'rgba(60,55,80,0.55)');
   if (cd > 0) {
     const f = clamp(cd / maxCd, 0, 1);
-    ctx.fillStyle = COLORS.paper; ctx.globalAlpha = 0.72;
-    ctx.beginPath(); ctx.moveTo(cx, cy); ctx.arc(cx, cy, size * 0.56, -Math.PI / 2, -Math.PI / 2 + TAU * f); ctx.closePath(); ctx.fill();
-    ctx.globalAlpha = disabled ? 0.35 : 1;
-    serifText(cd.toFixed(cd < 1 ? 1 : 0), cx, cy + 2, size * 0.42, COLORS.inkSoft, 'center', 'middle', true);
-  } else serifText(key, cx, cy + 2, size * 0.5, COLORS.ink, 'center', 'middle');
-  sansText(label, cx, y + size + 20, 10, COLORS.inkSoft, 'center', 'alphabetic', 2);
+    ctx.fillStyle = 'rgba(30,25,50,0.55)'; ctx.beginPath(); ctx.moveTo(cx, cy); ctx.arc(cx, cy, R - 2, -Math.PI / 2, -Math.PI / 2 + TAU * f); ctx.closePath(); ctx.fill();
+    outlined(ctx, cd.toFixed(cd < 1 ? 1 : 0), cx, cy + 1, size * 0.36, '#fff', { baseline: 'middle', sw: 4, shadow: false });
+  }
+  ctx.fillStyle = COLORS.ink; ctx.beginPath(); ctx.arc(cx - R * 0.72, cy - R * 0.72, 11, 0, TAU); ctx.fill();
+  ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.stroke();
+  text(ctx, key, cx - R * 0.72, cy - R * 0.72 + 1, 12, '#fff', 'center', 'middle', 900);
+  text(ctx, label, cx, cy + R + 18, 11, 'rgba(255,255,255,0.95)', 'center', 'alphabetic', 900);
   ctx.restore();
 }
+function houseIcon(x, y, s, team) {
+  ctx.save(); ctx.fillStyle = COLORS.team[team];
+  if (team === 0) { ctx.beginPath(); ctx.moveTo(x - s, y + s * 0.6); ctx.lineTo(x - s, y - s * 0.1); ctx.quadraticCurveTo(x, y - s * 1.3, x + s, y - s * 0.1); ctx.lineTo(x + s, y + s * 0.6); ctx.closePath(); ctx.fill(); }
+  else { ctx.beginPath(); ctx.moveTo(x - s, y + s * 0.6); ctx.lineTo(x - s, y - s * 0.4); ctx.lineTo(x - s * 0.5, y - s); ctx.lineTo(x, y - s * 0.4); ctx.lineTo(x + s * 0.5, y - s); ctx.lineTo(x + s, y - s * 0.4); ctx.lineTo(x + s, y + s * 0.6); ctx.closePath(); ctx.fill(); }
+  ctx.restore();
+}
+function lockIcon(x, y, s) {
+  ctx.save(); ctx.strokeStyle = COLORS.team[1]; ctx.fillStyle = COLORS.team[1]; ctx.lineWidth = s * 0.22;
+  ctx.beginPath(); ctx.arc(x, y - s * 0.2, s * 0.4, Math.PI, 0); ctx.stroke(); rr(ctx, x - s * 0.6, y - s * 0.2, s * 1.2, s * 0.9, s * 0.2); ctx.fill(); ctx.restore();
+}
 const DEATH_TEXT = {
-  tower: ['Taken by an enemy tower', 'Let your minions walk in first. Towers aim at minions before heroes.'],
-  base: ['Taken by the enemy base', 'The base hits harder than towers. Come with a full wave of minions.'],
-  hero: ['Taken by the blue hero', 'Fight when your health is higher. Land Q, then E up close, W to slip away.'],
-  melee: ['Swarmed by minions', 'Stay behind your own wave. E clears a crowd of minions.'],
-  ranged: ['Swarmed by minions', 'Stay behind your own wave. E clears a crowd of minions.'],
+  tower: ['A Gloom tower got you', 'Let your minions walk in first — towers aim at minions before heroes.'],
+  base: ['The Gloom keep got you', 'The keep hits hard. Come back with a full wave of minions.'],
+  hero: ['Gloom knocked you out', 'Fight when your health is higher. Q from range, E up close, W to escape.'],
+  melee: ['Swarmed by Gloomlings', 'Stay behind your own wave. E clears a crowd.'],
+  ranged: ['Swarmed by Gloomlings', 'Stay behind your own wave. E clears a crowd.'],
 };
-function drawHud() {
-  const p = G.player, W = view.w, H = view.h, bw = Math.min(220, W * 0.2);
+function drawHud(t) {
+  const p = G.player, W = view.w, H = view.h, bw = Math.min(170, W * 0.15);
   const ab = baseOf(0), eb = baseOf(1);
   // bases
-  patch(-40, -34, bw + 110, 128, 0.9);
-  sansText('YOUR BASE', 24, 30, 10, COLORS.inkSoft, 'left', 'alphabetic', 2.5);
-  sansText(Math.ceil(100 * ab.hp / ab.maxHp) + '%', 24 + bw, 30, 10, COLORS.inkSoft, 'right', 'alphabetic', 1);
-  brushBar(24, 44, bw, ab.hp / ab.maxHp, COLORS.team[0]);
-  sansText(difficulty.toUpperCase() + '  ·  RMB MOVE  ·  Q W E  ·  B RECALL', 24, 70, 9, COLORS.inkSoft, 'left', 'alphabetic', 1.5);
-  patch(W - bw - 70, -34, bw + 110, 128, 0.9);
-  sansText('ENEMY BASE', W - 24, 30, 10, COLORS.inkSoft, 'right', 'alphabetic', 2.5);
-  sansText(Math.ceil(100 * eb.hp / eb.maxHp) + '%', W - 24 - bw, 30, 10, COLORS.inkSoft, 'left', 'alphabetic', 1);
-  brushBar(W - 24 - bw, 44, bw, eb.hp / eb.maxHp, COLORS.team[1]);
-  if (isShielded(eb)) serifText('shielded', W - 24, 72, 15, COLORS.team[1], 'right', 'alphabetic', true);
-  // clock
+  panel(16, 14, bw + 76, 58);
+  houseIcon(42, 44, 14, 0);
+  text(ctx, 'YOUR BASE', 66, 34, 11, COLORS.inkSoft, 'left', 'alphabetic', 900);
+  text(ctx, Math.ceil(100 * ab.hp / ab.maxHp) + '%', 66 + bw, 34, 11, COLORS.ink, 'right', 'alphabetic', 900);
+  pill(ctx, 66, 42, bw, 12, ab.hp / ab.maxHp, '#FFC23C', '#E07B00');
+  panel(W - bw - 92, 14, bw + 76, 58);
+  houseIcon(W - 42, 44, 14, 1);
+  text(ctx, 'GLOOM KEEP', W - 66, 34, 11, COLORS.inkSoft, 'right', 'alphabetic', 900);
+  text(ctx, Math.ceil(100 * eb.hp / eb.maxHp) + '%', W - 66 - bw, 34, 11, COLORS.ink, 'left', 'alphabetic', 900);
+  pill(ctx, W - 66 - bw, 42, bw, 12, eb.hp / eb.maxHp, '#A88BFF', '#5A2ECF');
+  if (isShielded(eb)) { lockIcon(W - 66 - bw - 16, 50, 12); }
+  // scoreboard + clock
   const remain = CONFIG.match.duration - G.time;
-  patch(W / 2 - 130, -44, 260, 150, 0.92);
-  serifText(fmtTime(remain), W / 2, 60, 48, remain < 30 ? COLORS.team[1] : COLORS.ink, 'center', 'alphabetic');
-  sansText(`${G.stats.kills}`, W / 2 - 14, 84, 12, COLORS.team[0], 'right', 'alphabetic', 1, 600);
-  sansText('·', W / 2, 84, 12, COLORS.inkSoft, 'center', 'alphabetic', 0);
-  sansText(`${G.stats.deaths}`, W / 2 + 14, 84, 12, COLORS.inkSoft, 'left', 'alphabetic', 1, 600);
-  if (G.fast) sansText('3× SPEED', W / 2, 100, 10, COLORS.team[1], 'center', 'alphabetic', 2);
-  // hero + abilities
-  const A = CONFIG.abilities, size = 56, gap = 26, total = size * 3 + gap * 2;
-  const x0 = W / 2 - total / 2, y0 = H - size - 46;
-  patch(x0 - 70, y0 - 64, total + 140, size + 140, 0.92);
-  sansText('HERO', x0, y0 - 22, 10, COLORS.inkSoft, 'left', 'alphabetic', 2.5);
-  sansText(`${Math.ceil(p.hp)} / ${p.maxHp}`, x0 + total, y0 - 22, 10, COLORS.inkSoft, 'right', 'alphabetic', 1);
-  brushBar(x0, y0 - 10, total, p.hp / p.maxHp, COLORS.team[0]);
-  drawAbility(x0, y0 + 4, size, 'Q', 'SHOT', p.cd.Q, A.Q.cd, p.dead);
-  drawAbility(x0 + size + gap, y0 + 4, size, 'W', 'DASH', p.cd.W, A.W.cd, p.dead);
-  drawAbility(x0 + (size + gap) * 2, y0 + 4, size, 'E', 'SPLASH', p.cd.E, A.E.cd, p.dead);
-  UI.hudRects = [{ x: 0, y: 0, w: bw + 60, h: 80 }, { x: W - bw - 60, y: 0, w: bw + 60, h: 80 }, { x: W / 2 - 100, y: 0, w: 200, h: 96 },
-    { x: x0 - 20, y: y0 - 36, w: total + 40, h: size + 76 }];
+  panel(W / 2 - 150, 10, 300, 74, 24);
+  drawCharacter(ctx, 'hero', 0, W / 2 - 118, 58, 9, { t, id: 1, face: 0 });
+  drawCharacter(ctx, 'hero', 1, W / 2 + 118, 58, 9, { t, id: 2, face: Math.PI });
+  outlined(ctx, String(G.stats.kills), W / 2 - 82, 60, 28, '#FFC23C', { sw: 6, shadow: false });
+  outlined(ctx, String(G.stats.deaths), W / 2 + 82, 60, 28, '#A88BFF', { sw: 6, shadow: false });
+  text(ctx, fmtTime(remain), W / 2, 56, 34, remain < 30 ? COLORS.danger : COLORS.ink, 'center', 'alphabetic', 900);
+  text(ctx, G.fast ? '3× SPEED' : difficulty.toUpperCase(), W / 2, 74, 10, G.fast ? COLORS.danger : COLORS.inkSoft, 'center', 'alphabetic', 900);
+  // hero card (bottom-left)
+  const cardW = 250, cy = H - 92;
+  panel(16, cy, cardW, 76, 24);
+  ctx.save(); ctx.beginPath(); ctx.arc(56, cy + 38, 30, 0, TAU); ctx.fillStyle = '#FFF4D6'; ctx.fill(); ctx.clip();
+  drawCharacter(ctx, 'hero', 0, 56, cy + 52, 15, { t, id: 1, face: 0, happy: !p.dead });
+  ctx.restore();
+  ctx.strokeStyle = '#FFC23C'; ctx.lineWidth = 4; ctx.beginPath(); ctx.arc(56, cy + 38, 30, 0, TAU); ctx.stroke();
+  text(ctx, NAMES[0].toUpperCase(), 98, cy + 30, 16, COLORS.ink, 'left', 'alphabetic', 900);
+  text(ctx, `${Math.ceil(p.hp)} / ${p.maxHp}`, cardW + 2, cy + 30, 11, COLORS.inkSoft, 'right', 'alphabetic', 900);
+  pill(ctx, 98, cy + 40, cardW - 100, 14, p.hp / p.maxHp, '#5BE08C', '#22A45A');
+  text(ctx, 'B — RECALL', 98, cy + 68, 10, COLORS.inkSoft, 'left', 'alphabetic', 900);
+  // abilities (bottom-centre)
+  const A = CONFIG.abilities, size = 64, gap = 26, abx = W / 2 - size - gap, aby = H - 62;
+  ctx.save(); ctx.fillStyle = 'rgba(30,25,50,0.45)'; rr(ctx, W / 2 - 150, H - 112, 300, 104, 30); ctx.fill(); ctx.restore();
+  drawAbility(abx, aby - 8, size, 'Q', 'STAR SHOT', p.cd.Q, A.Q.cd, p.dead, t);
+  drawAbility(W / 2, aby - 8, size, 'W', 'DASH', p.cd.W, A.W.cd, p.dead, t);
+  drawAbility(W / 2 + size + gap, aby - 8, size, 'E', 'SUNBURST', p.cd.E, A.E.cd, p.dead, t);
+  UI.hudRects = [{ x: 16, y: 14, w: bw + 76, h: 58 }, { x: W - bw - 92, y: 14, w: bw + 76, h: 58 }, { x: W / 2 - 150, y: 10, w: 300, h: 74 },
+    { x: 16, y: cy, w: cardW, h: 76 }, { x: W / 2 - 150, y: H - 112, w: 300, h: 104 }];
   drawMinimap();
-  drawEnemyArrow();
+  drawEnemyArrow(t);
+  text(ctx, 'RIGHT CLICK  MOVE / ATTACK    Q W E  ABILITIES    F1 F2 F3  DEBUG', 20, 92, 10, 'rgba(255,255,255,0.85)', 'left', 'alphabetic', 900);
   // warnings
   let warn = null;
-  if (!p.dead && structuresShooting(p).length) warn = ['The tower is shooting you — step back', COLORS.team[1], true];
-  else if (!p.dead && p.recall) warn = ['Recalling… ' + p.recall.t.toFixed(1), COLORS.team[0], false];
-  else if (!p.dead && p.hp < p.maxHp * CONFIG.player.lowHp) warn = ['Low health — press B to recall', COLORS.team[0], false];
+  if (!p.dead && structuresShooting(p).length) warn = ['TOWER IS SHOOTING YOU — BACK OFF!', COLORS.danger, true];
+  else if (!p.dead && p.recall) warn = ['RECALLING… ' + p.recall.t.toFixed(1), '#FFB81E', false];
+  else if (!p.dead && p.hp < p.maxHp * CONFIG.player.lowHp) warn = ['LOW HEALTH — PRESS B TO RECALL', '#FF8E3C', false];
   if (warn) {
-    ctx.font = serif(26, true); const tw = ctx.measureText(warn[0]).width;
-    patch(W / 2 - tw / 2 - 70, y0 - 136, tw + 140, 80, 0.95);
-    ctx.save(); ctx.globalAlpha = warn[2] ? 0.7 + 0.3 * Math.sin(G.time * 9) : 1;
-    serifText(warn[0], W / 2, y0 - 95, 26, warn[1], 'center', 'middle', true); ctx.restore();
+    ctx.font = font(18, 900); const tw = ctx.measureText(warn[0]).width + 70, s = warn[2] ? 1 + 0.04 * Math.sin(t * 12) : 1;
+    ctx.save(); ctx.translate(W / 2, H - 150); ctx.scale(s, s);
+    ctx.fillStyle = 'rgba(30,25,50,0.35)'; rr(ctx, -tw / 2, -18, tw, 42, 21); ctx.fill();
+    ctx.fillStyle = warn[1]; rr(ctx, -tw / 2, -22, tw, 42, 21); ctx.fill();
+    ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(-tw / 2 + 24, -1, 12, 0, TAU); ctx.fill();
+    text(ctx, '!', -tw / 2 + 24, 0, 16, warn[1], 'center', 'middle', 900);
+    text(ctx, warn[0], 16, 0, 18, '#fff', 'center', 'middle', 900);
+    ctx.restore();
   }
-  // tutorial / situational hint
+  // hint toast
   const Hn = G.hints;
   if (Hn && Hn.cur && !p.dead) {
-    ctx.font = sans(13, 500); setSpacing(ctx, 0.3); const tw = Math.min(W - 80, ctx.measureText(Hn.cur).width); setSpacing(ctx, 0);
-    patch(W / 2 - tw / 2 - 70, 92, tw + 140, 70, 0.95);
-    ctx.save(); ctx.globalCompositeOperation = 'multiply'; drawSprite(ctx, SPR.drop[0], W / 2 - tw / 2 - 18, 127, 18); ctx.restore();
-    sansText(Hn.cur, W / 2, 128, 13, COLORS.ink, 'center', 'middle', 0.3, 500);
+    ctx.font = font(15, 800); const tw = Math.min(W - 80, ctx.measureText(Hn.cur).width + 80);
+    panel(W / 2 - tw / 2, 96, tw, 46, 23);
+    ctx.fillStyle = '#FFC23C'; ctx.beginPath(); ctx.arc(W / 2 - tw / 2 + 24, 119, 13, 0, TAU); ctx.fill();
+    text(ctx, '?', W / 2 - tw / 2 + 24, 120, 15, '#7A3B00', 'center', 'middle', 900);
+    text(ctx, Hn.cur, W / 2 + 16, 120, 15, COLORS.ink, 'center', 'middle', 800);
   }
   if (p.dead) {
-    const why = DEATH_TEXT[p.killedBy] || ['You fell', 'Debug kill (F2).'];
-    ctx.save(); ctx.globalAlpha = 0.5; ctx.fillStyle = COLORS.paper; ctx.fillRect(0, 0, W, H); ctx.restore();
-    patch(W / 2 - 470, H / 2 - 150, 940, 280, 0.97);
-    ctx.save(); ctx.globalCompositeOperation = 'multiply'; drawSprite(ctx, SPR.bloom[1][3], W / 2, H / 2 - 30, 260, 260, 0.4, 0.18); ctx.restore();
-    serifText(why[0], W / 2, H / 2 - 8, 50, COLORS.ink, 'center', 'alphabetic');
-    sansText(why[1], W / 2, H / 2 + 30, 13, COLORS.team[0], 'center', 'alphabetic', 0.3);
-    serifText('back in ' + Math.ceil(p.respawnT), W / 2, H / 2 + 72, 22, COLORS.inkSoft, 'center', 'alphabetic', true);
+    const why = DEATH_TEXT[p.killedBy] || ['Knocked out', 'Debug kill (F2).'];
+    ctx.save(); ctx.fillStyle = 'rgba(30,20,55,0.45)'; ctx.fillRect(0, 0, W, H); ctx.restore();
+    panel(W / 2 - 300, H / 2 - 150, 600, 270, 32);
+    outlined(ctx, 'KNOCKED OUT!', W / 2, H / 2 - 82, 48, lin(ctx, 0, H / 2 - 130, 0, H / 2 - 80, [[0, '#FFE680'], [1, '#FF8E3C']]), { sw: 9 });
+    text(ctx, why[0], W / 2, H / 2 - 36, 20, COLORS.ink, 'center', 'alphabetic', 900);
+    text(ctx, why[1], W / 2, H / 2 - 10, 13, COLORS.inkSoft, 'center', 'alphabetic', 700);
+    const k = p.respawnT / DIFF().respawn;
+    ctx.strokeStyle = 'rgba(30,25,50,0.12)'; ctx.lineWidth = 10; ctx.beginPath(); ctx.arc(W / 2, H / 2 + 58, 36, 0, TAU); ctx.stroke();
+    ctx.strokeStyle = '#FFC23C'; ctx.lineCap = 'round'; ctx.beginPath(); ctx.arc(W / 2, H / 2 + 58, 36, -Math.PI / 2, -Math.PI / 2 + TAU * (1 - k)); ctx.stroke();
+    text(ctx, String(Math.ceil(p.respawnT)), W / 2, H / 2 + 60, 30, COLORS.ink, 'center', 'middle', 900);
   }
 }
-function drawEnemyArrow() {
+function drawEnemyArrow(t) {
   const e = G.enemyHero, p = G.player;
   if (!isActive(e) || !isActive(p)) return;
-  const sx = e.x - G.cam.x, sy = e.y - G.cam.y, m = 64;
-  if (sx > 0 && sx < view.w && sy > 80 && sy < view.h) return;
+  const sx = e.x - G.cam.x, sy = e.y - G.cam.y, m = 70;
+  if (sx > 0 && sx < view.w && sy > 90 && sy < view.h) return;
   const d = dist(e, p);
   if (d > 1600) return;
   const cx = view.w / 2, cy = view.h / 2, a = Math.atan2(sy - cy, sx - cx);
-  const ax = clamp(cx + Math.cos(a) * view.w, m, view.w - m), ay = clamp(cy + Math.sin(a) * view.h, m + 80, view.h - m);
-  ctx.save(); ctx.globalCompositeOperation = 'multiply';
-  drawSprite(ctx, SPR.drop[1], ax, ay, 34, 34, a);
-  drawSprite(ctx, SPR.drop[1], ax - Math.cos(a) * 18, ay - Math.sin(a) * 18, 18, 18, a, 0.6);
+  const ax = clamp(cx + Math.cos(a) * view.w, m, view.w - m), ay = clamp(cy + Math.sin(a) * view.h, m + 90, view.h - m - 40);
+  ctx.save(); ctx.translate(ax, ay); ctx.rotate(a);
+  ctx.fillStyle = '#7E4CF2'; ctx.beginPath(); ctx.moveTo(42, 0); ctx.lineTo(24, -12); ctx.lineTo(24, 12); ctx.closePath(); ctx.fill();
   ctx.restore();
-  sansText('ENEMY ' + Math.round(d / 10) + 'M', ax, ay + 32, 9, COLORS.inkSoft, 'center', 'alphabetic', 2);
+  ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(ax, ay, 26, 0, TAU); ctx.fill();
+  ctx.strokeStyle = '#7E4CF2'; ctx.lineWidth = 4; ctx.stroke();
+  ctx.save(); ctx.beginPath(); ctx.arc(ax, ay, 23, 0, TAU); ctx.clip(); drawCharacter(ctx, 'hero', 1, ax, ay + 10, 11, { t, id: 2, face: a }); ctx.restore();
+  text(ctx, Math.round(d / 10) + 'm', ax, ay + 42, 11, '#fff', 'center', 'alphabetic', 900);
 }
-function drawMenuBackground() {
-  // the painted map from the example poster, faded behind the title (no text)
-  if (!menuPoster) return;
-  const S = Math.max(view.w, view.h) * 1.15, sc = menuPoster.width / CONFIG.poster.w;
-  ctx.save(); ctx.globalAlpha = 0.32; ctx.translate(view.w / 2, view.h / 2); ctx.rotate(-0.06);
-  ctx.drawImage(menuPoster, 70 * sc, 120 * sc, 1060 * sc, 1060 * sc, -S / 2, -S / 2, S, S); ctx.restore();
-}
-function drawMenu() {
-  drawMenuBackground();
-  const W = view.w, H = view.h, cx = W / 2;
-  const titleSize = Math.min(W / 4.2, H / 4.6);
-  const top = H * 0.3 + titleSize * 0.85;
-  patch(cx - Math.max(300, titleSize * 1.6), H * 0.3 - titleSize * 1.05, Math.max(600, titleSize * 3.2), top - H * 0.3 + titleSize * 1.05 + 450, 0.9);
-  ctx.save(); ctx.globalCompositeOperation = 'multiply';
-  drawSprite(ctx, SPR.bloom[0][0], cx - titleSize * 0.15, H * 0.3 - titleSize * 0.35, titleSize * 1.6, titleSize * 1.6, 0.3, 0.35);
+function drawMenu(dt) {
+  const W = view.w, H = view.h, cx = W / 2, t = performance.now() / 1000;
+  const vw = Math.min(CONFIG.map.w, W * 0.85), vh = vw * H / W;
+  const mx = 900 + Math.sin(t * 0.05) * 500, my = 1300 + Math.cos(t * 0.04) * 400;
+  ctx.drawImage(mapCanvas, clamp(mx, 0, CONFIG.map.w - vw), clamp(my, 0, CONFIG.map.h - vh), vw, vh, 0, 0, W, H);
+  ctx.fillStyle = rad(ctx, cx, H * 0.5, H * 0.2, cx, H * 0.5, Math.max(W, H) * 0.75, [[0, 'rgba(255,248,236,0.55)'], [1, 'rgba(30,25,50,0.55)']]); ctx.fillRect(0, 0, W, H);
+  const ts = Math.min(W / 7.5, H / 6.5, 120);
+  ctx.save(); ctx.translate(cx, H * 0.2); ctx.rotate(Math.sin(t * 1.2) * 0.015);
+  outlined(ctx, 'INK ARENA', 0, 0, ts, lin(ctx, 0, -ts * 0.8, 0, ts * 0.1, [[0, '#FFF3A0'], [0.5, '#FFC23C'], [1, '#FF8E1B']]), { sw: ts * 0.13 });
   ctx.restore();
-  serifText('Ink', cx, H * 0.3, titleSize, COLORS.team[0], 'center', 'alphabetic', true);
-  serifText('Arena', cx, top, titleSize, COLORS.ink, 'center', 'alphabetic');
-  sansText('THREE LANES  ·  TWO COLOURS  ·  FIVE MINUTES', cx, top + 40, 11, COLORS.inkSoft, 'center', 'alphabetic', 3);
-  button(cx - 120, top + 62, 240, 74, 'Play', () => newMatch(), 44);
-  ['easy', 'normal', 'hard'].forEach((d, i) => button(cx - 175 + i * 120, top + 150, 110, 42, d[0].toUpperCase() + d.slice(1), () => setDifficulty(d), 22, difficulty === d));
-  const lines = ['Right click — move or attack', 'Q — a paint shot toward the cursor', 'W — dash toward the cursor', 'E — splash everything around you', 'B — recall home to heal', 'Break both towers in one lane to unshield the enemy base'];
-  lines.forEach((l, i) => sansText(l, cx, top + 226 + i * 20, 12, COLORS.inkSoft, 'center', 'alphabetic', 0.3, 500));
+  ctx.font = font(16, 900); const sw = ctx.measureText('CUTE HEROES  vs  THE GLOOM').width + 48;
+  ctx.fillStyle = '#7E4CF2'; rr(ctx, cx - sw / 2, H * 0.2 + ts * 0.22, sw, 34, 17); ctx.fill();
+  text(ctx, 'CUTE HEROES  vs  THE GLOOM', cx, H * 0.2 + ts * 0.22 + 18, 16, '#fff', 'center', 'middle', 900);
+  // the cast
+  const gy = H * 0.74, s = Math.min(W, H) / 250;
+  drawCharacter(ctx, 'melee', 0, cx - W * 0.44, gy + 30, 13, { t, id: 3, face: 0, scale: s, moving: 0 });
+  drawCharacter(ctx, 'ranged', 0, cx - W * 0.22, gy + 50, 12, { t, id: 4, face: 0, scale: s });
+  drawCharacter(ctx, 'hero', 0, cx - W * 0.33, gy, 22, { t, id: 1, face: 0, scale: s * 1.1, wave: true, happy: true });
+  drawCharacter(ctx, 'ranged', 1, cx + W * 0.22, gy + 50, 12, { t, id: 5, face: Math.PI, scale: s });
+  drawCharacter(ctx, 'melee', 1, cx + W * 0.44, gy + 30, 13, { t, id: 6, face: Math.PI, scale: s });
+  drawCharacter(ctx, 'hero', 1, cx + W * 0.33, gy, 22, { t, id: 2, face: Math.PI, scale: s * 1.1, atk: (t % 2.2) < 0.4 ? (t % 2.2) / 0.4 : -1 });
+  // controls
+  const by = H * 0.42;
+  button(cx - 130, by, 260, 78, 'PLAY', () => newMatch(), { primary: true, size: 40 });
+  ['easy', 'normal', 'hard'].forEach((d, i) => button(cx - 165 + i * 112, by + 102, 104, 40, d.toUpperCase(), () => setDifficulty(d), { size: 15, selected: difficulty === d }));
+  panel(cx - 190, by + 160, 380, 128, 22);
+  const lines = [['RIGHT CLICK', 'move / attack'], ['Q', 'star shot toward the cursor'], ['W', 'dash'], ['E', 'sunburst around you'], ['B', 'recall home to heal']];
+  lines.forEach(([k, v], i) => { text(ctx, k, cx - 60, by + 186 + i * 21, 12, '#E07B00', 'right', 'alphabetic', 900); text(ctx, v, cx - 48, by + 186 + i * 21, 12, COLORS.ink, 'left', 'alphabetic', 800); });
 }
 function drawEnd(dt) { if (G.poster) drawPosterEnd(dt); }
 function render(dt) {
   ctx.setTransform(view.dpr, 0, 0, view.dpr, 0, 0);
   ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1;
-  ctx.fillStyle = COLORS.paper; ctx.fillRect(0, 0, view.w, view.h);
   UI.buttons = [];
-  if (G.state === 'menu') { drawMenu(); applyGrain(ctx, view.w, view.h); return; }
+  if (G.state === 'menu') { drawMenu(dt); return; }
   updateCamera(dt);
-  drawWorld();
-  drawHud();
+  drawWorld(dt);
+  drawHud(G.time);
   if (G.state === 'end') drawEnd(dt);
-  applyGrain(ctx, view.w, view.h);
 }
 
-/* ---------- PAINT LAYER: the match paints itself ---------- */
-// One map-sized canvas that is never cleared during a match; drawn above paper/terrain, below units.
+/* ---------- INK LAYER: the match paints itself ---------- */
+// One map-sized canvas that is never cleared during a match; drawn above the ground, below units.
 let inkLayer = null, inkCtx = null;
 function buildInk() { inkLayer = makeCanvas(CONFIG.map.w, CONFIG.map.h); inkCtx = inkLayer.getContext('2d'); }
 function clearInk() { inkCtx.setTransform(1, 0, 0, 1, 0, 0); inkCtx.globalCompositeOperation = 'source-over'; inkCtx.clearRect(0, 0, inkLayer.width, inkLayer.height); }
-function inkStamp(alpha, fn) {   // every stamp: multiply, low alpha, a 1–2px wobble
+function inkStamp(alpha, fn) {
   const c = inkCtx, a = Math.random() * TAU, m = 1 + Math.random();
   c.save(); c.globalCompositeOperation = 'multiply'; c.globalAlpha = alpha; c.translate(Math.cos(a) * m, Math.sin(a) * m);
   fn(c); c.restore();
 }
 function inkSplat(x, y, team, scale) {
-  inkStamp(CONFIG.poster.splatAlpha, c => {
-    drawSprite(c, SPR.bloom[team][Math.floor(Math.random() * 4)], x, y, 56 * scale, 56 * scale, Math.random() * TAU);
+  const n = 6 + Math.floor(Math.random() * 5);
+  inkStamp(CONFIG.poster.splatAlpha * (scale > 1.5 ? 1 : 0.4), c => {
+    c.fillStyle = COLORS.team[team];
+    for (let i = 0; i < n; i++) { const a = Math.random() * TAU, d = Math.random() * 14 * scale, r = (3 + Math.random() * 9) * scale; c.beginPath(); c.arc(x + Math.cos(a) * d, y + Math.sin(a) * d, r, 0, TAU); c.fill(); }
+    for (let i = 0; i < 3; i++) { const a = Math.random() * TAU, d = (20 + Math.random() * 22) * scale; c.beginPath(); c.arc(x + Math.cos(a) * d, y + Math.sin(a) * d, 1.6 * scale, 0, TAU); c.fill(); }
   });
 }
 function inkDestroyed(x, y, team, big, time) {
-  const L = big ? 280 : 170;
-  inkStamp(0.35, c => drawSprite(c, SPR.bloom[team][0], x, y, L * 1.2, L * 1.2, Math.random() * TAU));
-  inkStamp(0.5, c => { for (const a of [Math.PI / 4, -Math.PI / 4]) drawSprite(c, SPR.stroke[2], x, y, L, L * 0.22, a); });
-  inkStamp(0.85, c => txt(c, fmtTime(time), x, y + L * 0.42, serif(big ? 44 : 30, true), COLORS.ink, 'center', 'top'));
+  inkSplat(x, y, 1 - team, big ? 5 : 3);
+  inkStamp(0.75, c => {
+    const s = big ? 100 : 60; c.strokeStyle = COLORS.ink; c.lineWidth = big ? 22 : 14; c.lineCap = 'round';
+    c.beginPath(); c.moveTo(x - s, y - s); c.lineTo(x + s, y + s); c.moveTo(x + s, y - s); c.lineTo(x - s, y + s); c.stroke();
+  });
+  inkStamp(0.9, c => text(c, fmtTime(time), x, y + (big ? 150 : 96), big ? 44 : 30, COLORS.ink, 'center', 'alphabetic', 900));
 }
 HOOKS.onDeath.push((u) => {
   if (u.isStructure) inkDestroyed(u.x, u.y, u.team, u.kind === 'base', G.time);
   inkSplat(u.x, u.y, u.team, u.kind === 'hero' ? 2.6 : u.isStructure ? 3 : 1);
 });
 HOOKS.onAbility.push((type, x, y, team, extra) => {
-  if (type === 'Q') inkStamp(0.45, c => drawSprite(c, SPR.bloom[team][2], x, y, 90, 90, Math.random() * TAU));
-  else if (type === 'W') inkStamp(0.22, c => {
-    const a = Math.atan2(y - extra.sy, x - extra.sx), len = Math.hypot(x - extra.sx, y - extra.sy) + 50;
-    drawSprite(c, SPR.stroke[team], (x + extra.sx) / 2, (y + extra.sy) / 2, len, 44, a);
-  });
-  else if (type === 'E') inkStamp(0.2, c => { const R = CONFIG.abilities.E.radius * 2.5; drawSprite(c, SPR.ring[team], x, y, R, R, Math.random() * TAU); });
+  if (type === 'Q') inkStamp(0.35, c => { c.fillStyle = COLORS.team[team]; starPath(c, x, y, 34, 14, 5, Math.random() * TAU); c.fill(); });
+  else if (type === 'W') inkStamp(0.3, c => { c.strokeStyle = COLORS.team[team]; c.lineWidth = 10; c.lineCap = 'round'; c.beginPath(); c.moveTo(extra.sx, extra.sy); c.lineTo(x, y); c.stroke(); });
+  else if (type === 'E') inkStamp(0.3, c => { const R = CONFIG.abilities.E.radius - 16; c.fillStyle = COLORS.team[team]; for (let i = 0; i < 36; i++) { const a = i / 36 * TAU; c.beginPath(); c.arc(x + Math.cos(a) * R, y + Math.sin(a) * R, 5, 0, TAU); c.fill(); } });
 });
-function inkTick(dt) {
+function inkTick(dt) {   // footprints of both heroes
   for (const h of [G.player, G.enemyHero]) {
     if (!h || h.dead) { if (h) h.trail = null; continue; }
     h.trailT = (h.trailT || 0) - dt;
     if (h.trailT > 0) continue;
     h.trailT = CONFIG.poster.trailEvery;
     const t = h.trail, d = t ? Math.hypot(h.x - t.x, h.y - t.y) : 0;
-    if (t && d > 2 && d < 200) {
-      inkStamp(CONFIG.poster.trailAlpha, c => { c.strokeStyle = COLORS.team[h.team]; c.lineWidth = 5 + Math.random() * 4; c.lineCap = 'round'; c.beginPath(); c.moveTo(t.x, t.y); c.lineTo(h.x, h.y); c.stroke(); });
+    if (t && d > 4 && d < 200) {
+      h.step = !h.step;
+      const nx = -(h.y - t.y) / d, ny = (h.x - t.x) / d, side = h.step ? 7 : -7;
+      inkStamp(CONFIG.poster.trailAlpha, c => { c.fillStyle = COLORS.team[h.team]; ell(c, h.x + nx * side, h.y + ny * side, 6, 4, Math.atan2(h.y - t.y, h.x - t.x)); c.fill(); });
     }
     h.trail = { x: h.x, y: h.y };
   }
@@ -1463,53 +1827,46 @@ function drawInkLayer() {
   ctx.restore();
 }
 
-/* ---------- POSTER: a watercolour print of the match ---------- */
+/* ---------- POSTER: the match, printed ---------- */
 function buildPoster(d) {
   const P = CONFIG.poster, W = P.w, H = P.h, rnd = mulberry(d.seed || 5);
   const pc = makeCanvas(W, H), c = pc.getContext('2d');
-  const team = d.result === 'victory' ? 0 : 1, winCol = COLORS.team[team];
-  c.fillStyle = COLORS.paper; c.fillRect(0, 0, W, H);
-  c.globalCompositeOperation = 'multiply';
-  for (let i = 0; i < 12; i++) wash(c, shapePts('circle', 140 + rnd() * 260, rnd() * W, rnd() * H), i % 3 ? COLORS.paperWarm : COLORS.teamLight[team], { rnd, layers: 5, alpha: 0.03, amt: 0.6 });
-  c.globalCompositeOperation = 'source-over';
-  // header
-  txt(c, 'INK ARENA', 70, 76, sans(20, 600), COLORS.ink, 'left', 'middle', 7);
-  txt(c, (d.diff ? d.diff.toUpperCase() + '  ·  ' : '') + 'MATCH PAINTING Nº ' + String(d.serial).padStart(4, '0'), W - 70, 76, sans(16, 500), COLORS.inkSoft, 'right', 'middle', 3);
-  // the map: arena + everything the match painted + structures, faded into the paper
-  const mx = 70, my = 120, ms = W - 140, k = ms / CONFIG.map.w;
-  const tmp = makeCanvas(ms, ms), t = tmp.getContext('2d');
-  t.drawImage(mapCanvas, 0, 0, ms, ms);
-  t.globalCompositeOperation = 'multiply'; t.drawImage(d.ink, 0, 0, ms, ms);
+  const win = d.result === 'victory', team = win ? 0 : 1;
+  c.fillStyle = lin(c, 0, 0, 0, H, win ? [[0, '#FFF6DA'], [1, '#FFD98A']] : [[0, '#EEE7FF'], [1, '#B9A4F5']]); c.fillRect(0, 0, W, H);
+  for (let i = 0; i < 18; i++) { c.fillStyle = `rgba(255,255,255,${0.15 + rnd() * 0.2})`; c.beginPath(); c.arc(rnd() * W, rnd() * H, 30 + rnd() * 120, 0, TAU); c.fill(); }
+  const cols = win ? ['#FFC23C', '#FF7E5A', '#3DDC97', '#7EC8FF', '#FFFFFF'] : ['#7E4CF2', '#2E1B5B', '#C7B2FF'];
+  for (let i = 0; i < 90; i++) { c.save(); c.translate(rnd() * W, rnd() * H); c.rotate(rnd() * TAU); c.fillStyle = cols[i % cols.length]; c.globalAlpha = 0.7; c.fillRect(-7, -3, 14, 6); c.restore(); }
+  // header chip
+  c.fillStyle = 'rgba(30,25,50,0.85)'; rr(c, 70, 44, W - 140, 56, 28); c.fill();
+  text(c, 'INK ARENA', 100, 80, 24, '#FFC23C', 'left', 'alphabetic', 900);
+  text(c, `${(d.diff || '').toUpperCase()}  ·  MATCH Nº ${String(d.serial).padStart(4, '0')}`, W - 100, 80, 20, '#FFFFFF', 'right', 'alphabetic', 900);
+  // the map + everything the match painted
+  const mx = 70, my = 130, ms = W - 140, k = ms / CONFIG.map.w;
+  c.save(); c.shadowColor = 'rgba(30,25,50,0.35)'; c.shadowBlur = 30; c.shadowOffsetY = 12; c.fillStyle = '#fff'; rr(c, mx - 12, my - 12, ms + 24, ms + 24, 46); c.fill(); c.restore();
+  c.save(); rr(c, mx, my, ms, ms, 36); c.clip();
+  c.drawImage(mapCanvas, mx, my, ms, ms);
+  c.globalCompositeOperation = 'multiply'; c.drawImage(d.ink, mx, my, ms, ms); c.globalCompositeOperation = 'source-over';
   for (const s of d.structures) {
-    const x = s.x * k, y = s.y * k;
-    if (!s.alive) drawSprite(t, SPR.dead, x, y, s.r * k * 4, s.r * k * 4, 0, 0.6);
-    else if (s.kind === 'base') drawSprite(t, SPR.base[s.team], x, y, s.r * k * 5.5);
-    else drawSprite(t, SPR.tower[s.team][0], x, y, s.r * k * 4.2);
+    const x = mx + s.x * k, y = my + s.y * k;
+    if (!s.alive) blit(c, STRUCT.rubble, x, y + 6, 0.5);
+    else blit(c, STRUCT[s.kind][s.team], x, y + (s.kind === 'base' ? 10 : 6), s.kind === 'base' ? 0.4 : 0.32);
   }
-  t.globalCompositeOperation = 'destination-in'; t.drawImage(deckleMask(ms, ms, d.seed || 5), 0, 0);
-  c.drawImage(tmp, mx, my);
-  // title with a brush swash behind it
-  const title = d.result === 'victory' ? 'Victory' : 'Defeat';
-  let size = 250; c.font = serif(size); while (c.measureText(title).width > W - 160 && size > 80) { size -= 8; c.font = serif(size); }
-  const tw = c.measureText(title).width, base = my + ms + size * 0.82;
-  c.save(); c.globalCompositeOperation = 'multiply';
-  drawSprite(c, SPR.stroke[team], 70 + tw / 2 + 20, base - size * 0.28, tw + 160, size * 0.62, -0.03, 0.55);
   c.restore();
-  txt(c, title, 70, base, serif(size), COLORS.ink, 'left', 'alphabetic');
+  // title + mascot
+  const title = win ? 'VICTORY!' : 'DEFEAT';
+  let size = 190; c.font = font(size, 900); while (c.measureText(title).width > W - 480 && size > 80) { size -= 6; c.font = font(size, 900); }
+  const ty = my + ms + size * 0.95;
+  outlined(c, title, 80, ty, size, lin(c, 0, ty - size, 0, ty, win ? [[0, '#FFF3A0'], [0.5, '#FFC23C'], [1, '#FF8E1B']] : [[0, '#E2D4FF'], [0.5, '#A88BFF'], [1, '#5A2ECF']]), { align: 'left', sw: size * 0.13 });
+  drawCharacter(c, 'hero', team, W - 220, my + ms + 150, 22, { scale: 4.6, t: 0.4, id: 1, face: Math.PI, happy: true, cheer: win, wave: !win });
   // stats
-  const sy = base + 74, cw = (W - 140) / 3;
-  [['MATCH TIME', fmtTime(d.time)], ['KILLS / DEATHS', `${d.kills} / ${d.deaths}`], ['TOWERS BROKEN', String(d.towers)]].forEach(([label, val], i) => {
-    const x = 70 + i * cw;
-    txt(c, label, x, sy + 26, sans(16, 600), COLORS.inkSoft, 'left', 'alphabetic', 4);
-    txt(c, val, x, sy + 120, serif(88), i === 1 ? winCol : COLORS.ink, 'left', 'alphabetic');
+  const sy = ty + 50, cw = (W - 140 - 40) / 3;
+  [['MATCH TIME', fmtTime(d.time)], ['KILLS / DEATHS', `${d.kills} / ${d.deaths}`], ['TOWERS', String(d.towers)]].forEach(([label, val], i) => {
+    const x = 70 + i * (cw + 20);
+    c.save(); c.shadowColor = 'rgba(30,25,50,0.2)'; c.shadowBlur = 14; c.shadowOffsetY = 5; c.fillStyle = '#fff'; rr(c, x, sy, cw, 150, 28); c.fill(); c.restore();
+    text(c, label, x + cw / 2, sy + 44, 20, 'rgba(43,45,66,0.6)', 'center', 'alphabetic', 900);
+    text(c, val, x + cw / 2, sy + 118, 64, i === 1 ? COLORS.team[team] : COLORS.ink, 'center', 'alphabetic', 900);
   });
-  // footer
-  const [date, ...place] = P.date.split(' ');
-  txt(c, date, 70, H - 70, serif(56, true), COLORS.ink, 'left', 'alphabetic');
-  c.font = serif(56, true);
-  txt(c, place.join(' '), 70 + c.measureText(date).width + 28, H - 78, sans(20, 600), COLORS.inkSoft, 'left', 'alphabetic', 8);
-  txt(c, 'rose madder & ultramarine', W - 70, H - 78, serif(22, true), COLORS.inkSoft, 'right', 'alphabetic');
-  applyGrain(c, W, H);
+  text(c, P.date, W / 2, H - 56, 40, COLORS.ink, 'center', 'alphabetic', 900);
   return pc;
 }
 function matchPosterData() {
@@ -1529,59 +1886,37 @@ function savePoster() {
     setTimeout(() => URL.revokeObjectURL(a.href), 2000);
   }, 'image/png');
 }
-// Main menu: a procedurally painted example
 let menuPoster = null;
-function buildMenuPoster() {
-  const rnd = mulberry(2026);
-  clearInk();
-  for (let i = 0; i < 26; i++) {
-    const team = i % 2, pts = lanePointsFor(team, LANE_NAMES[i % 3]), L = polyLength(pts);
-    inkStamp(0.12, c => {
-      c.strokeStyle = COLORS.team[team]; c.lineWidth = 6 + rnd() * 4; c.lineCap = 'round'; c.lineJoin = 'round'; c.beginPath();
-      for (let s = 0; s < L * (0.4 + rnd() * 0.6); s += 24) { const p = pointAlong(pts, s), x = p.x + (rnd() - 0.5) * 150, y = p.y + (rnd() - 0.5) * 150; s ? c.lineTo(x, y) : c.moveTo(x, y); }
-      c.stroke();
-    });
-  }
-  for (let i = 0; i < 120; i++) {
-    const pts = LANES[LANE_NAMES[Math.floor(rnd() * 3)]], p = pointAlong(pts, polyLength(pts) * (0.25 + rnd() * 0.5));
-    inkSplat(p.x + (rnd() - 0.5) * 220, p.y + (rnd() - 0.5) * 220, rnd() < 0.5 ? 0 : 1, rnd() < 0.08 ? 2.6 : 1);
-  }
-  const structures = G.units.filter(u => u.isStructure).map(u => ({ ...u }));
-  let tc = 61;
-  for (const s of structures) if (s.kind === 'tower' && s.tier === 1 && rnd() < 0.6) { s.alive = false; inkDestroyed(s.x, s.y, s.team, false, (tc += 23 + rnd() * 30)); }
-  menuPoster = buildPoster({ result: 'victory', time: 247, kills: 4, deaths: 2, towers: structures.filter(s => !s.alive && s.team === 1).length, structures, ink: inkLayer, serial: 1, seed: 9, diff: 'easy' });
-  clearInk();
-}
+function buildMenuPoster() { menuPoster = null; }   // the menu now shows the live diorama and the cast
 function drawPosterEnd(dt) {
-  const P = CONFIG.poster, po = G.poster, team = G.result === 'victory' ? 0 : 1;
+  const P = CONFIG.poster, po = G.poster, win = G.result === 'victory';
+  if (po.t === 0 && win) confetti(G.cam.x + view.w / 2, G.cam.y + view.h * 0.75, 140, ['#FFC23C', '#FF7E5A', '#3DDC97', '#7EC8FF', '#FFFFFF']);
   po.t += dt;
-  ctx.save(); ctx.globalAlpha = 0.6; ctx.fillStyle = COLORS.paper; ctx.fillRect(0, 0, view.w, view.h); ctx.restore();
+  ctx.save(); ctx.fillStyle = 'rgba(30,20,55,0.55)'; ctx.fillRect(0, 0, view.w, view.h); ctx.restore();
   const side = view.w > view.h * 1.05;
   const ph = side ? view.h - 80 : view.h - 170, pw = ph * (P.w / P.h);
   const px = side ? Math.max(20, view.w / 2 - pw / 2 - 160) : view.w / 2 - pw / 2;
   const k = clamp(po.t / P.printTime, 0, 1), ease = 1 - Math.pow(1 - k, 3);
   const py = 40 + (view.h - 40) * (1 - ease);
   const reveal = ph * k;
-  ctx.save(); ctx.shadowColor = 'rgba(47,43,58,0.22)'; ctx.shadowBlur = 40; ctx.shadowOffsetY = 14;
-  ctx.fillStyle = COLORS.paper; ctx.fillRect(px, py, pw, ph); ctx.restore();
-  ctx.save(); ctx.beginPath(); ctx.rect(px, py, pw, reveal); ctx.clip(); ctx.drawImage(po.canvas, px, py, pw, ph); ctx.restore();
-  if (reveal < ph) {   // the wet edge of the wash travelling down the sheet
-    ctx.save(); ctx.globalCompositeOperation = 'multiply';
-    ctx.drawImage(SPR.stroke[team], px - 30, py + reveal - 26, pw + 60, 52);
-    ctx.globalAlpha = 0.5; ctx.drawImage(SPR.stroke[team], px - 10, py + reveal - 50, pw + 20, 40);
-    ctx.restore();
+  ctx.save(); ctx.shadowColor = 'rgba(0,0,0,0.4)'; ctx.shadowBlur = 40; ctx.shadowOffsetY = 16;
+  ctx.fillStyle = '#fff'; rr(ctx, px, py, pw, ph, 18); ctx.fill(); ctx.restore();
+  ctx.save(); rr(ctx, px, py, pw, ph, 18); ctx.clip(); ctx.beginPath(); ctx.rect(px, py, pw, reveal); ctx.clip(); ctx.drawImage(po.canvas, px, py, pw, ph); ctx.restore();
+  if (reveal < ph) {
+    glow(ctx, px + pw / 2, py + reveal, pw * 1.2, win ? '#FFC23C' : '#8A4CFF', 0.8);
+    ctx.fillStyle = '#fff'; ctx.fillRect(px, py + reveal - 2, pw, 4);
   }
   if (k >= 1) {
     if (side) {
       const bx = px + pw + 50, by = view.h / 2 - 90;
-      serifText('the match is painted', bx + 10, by - 26, 20, COLORS.inkSoft, 'left', 'alphabetic', true);
-      button(bx, by, 260, 70, 'Save poster', savePoster, 34);
-      button(bx, by + 90, 260, 70, 'Play again', () => newMatch(), 34);
+      outlined(ctx, win ? 'YOU WIN!' : 'NICE TRY!', bx + 130, by - 34, 40, win ? '#FFC23C' : '#C7B2FF', { sw: 7 });
+      button(bx, by, 260, 68, 'SAVE POSTER', savePoster, { size: 24 });
+      button(bx, by + 88, 260, 68, 'PLAY AGAIN', () => newMatch(), { primary: true, size: 26 });
     } else {
-      button(view.w / 2 - 250, view.h - 100, 240, 64, 'Save poster', savePoster, 30);
-      button(view.w / 2 + 10, view.h - 100, 240, 64, 'Play again', () => newMatch(), 30);
+      button(view.w / 2 - 250, view.h - 100, 240, 64, 'SAVE POSTER', savePoster, { size: 22 });
+      button(view.w / 2 + 10, view.h - 100, 240, 64, 'PLAY AGAIN', () => newMatch(), { primary: true, size: 24 });
     }
-  } else serifText('painting…', px + pw / 2, Math.min(view.h - 20, py + ph + 30), 18, COLORS.inkSoft, 'center', 'alphabetic', true);
+  } else text(ctx, 'PRINTING YOUR POSTER…', px + pw / 2, Math.min(view.h - 20, py + ph + 30), 16, '#fff', 'center', 'alphabetic', 900);
 }
 
 /* =====================================================================
@@ -1654,8 +1989,8 @@ function frame(now) {
 }
 resize();
 buildNav();
-buildGrain();
-buildSprites();
+buildCharacterSprites();
+buildStructureSprites();
 buildMapCanvas();
 buildMinimap();
 buildInk();

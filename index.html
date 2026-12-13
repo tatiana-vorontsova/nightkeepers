@@ -44,6 +44,7 @@ const CONFIG = {
     think: 0.15, retreatHp: 0.3, healedHp: 0.95, fightRange: 650, farmRange: 480, pushRange: 700,
     fightHpRatio: 0.85, diveHp: 0.22, laneRethink: 12, frontOffset: 110, aimError: 26, lead: 0.8, eMinMinions: 3,
   },
+  poster: { w: 1200, h: 1800, printTime: 1.5, trailEvery: 0.12, trailAlpha: 0.35, splatAlpha: 0.4, date: '13.12.2026 TALLINN' },
   sim: { maxStep: 1 / 30, fastMul: 3, repath: 0.5, pathIterLimit: 9000 },
   camera: { lerp: 12 },
 };
@@ -253,6 +254,8 @@ const HOOKS = { onDeath: [], onHit: [], onAbility: [] };   // extension points (
 
 function newMatch() {
   nextId = 1;
+  if (inkLayer) clearInk();
+  G.poster = null;
   G.time = 0; G.units = []; G.projectiles = []; G.effects = [];
   G.waveT = CONFIG.match.waveInterval - CONFIG.match.firstWaveAt;
   G.result = null; G.debugUnshield = false;
@@ -679,6 +682,7 @@ function aiLane(h, dt) {
 function updateAI(h, dt) {
   const C = CONFIG.ai, p = G.player, base = CONFIG.bases[h.team];
   const hpf = h.hp / h.maxHp;
+  if (!h.lane) { h.lane = aiChooseLane(h); h.laneT = C.laneRethink; }
   h.thinkT = (h.thinkT || 0) - dt;
   if (h.thinkT <= 0) {
     h.thinkT = C.think;
@@ -688,7 +692,6 @@ function updateAI(h, dt) {
     else if (aiWantsFight(h, p)) h.state = 'fight';
     else if (aiPushTarget(h)) h.state = 'push';
     else h.state = 'lane';
-    if (!h.lane) { h.lane = aiChooseLane(h); h.laneT = C.laneRethink; }
     h.laneT -= C.think;
     if (h.laneT <= 0 && h.state === 'lane') { h.laneT = C.laneRethink; h.lane = aiChooseLane(h); }
   }
@@ -767,6 +770,7 @@ function update(dt) {
     if (G.state !== 'play') return;
   }
   updateProjectiles(dt);
+  inkTick(dt);
   for (const e of G.effects) e.t += dt;
   G.effects = G.effects.filter(e => e.t < e.dur);
   separate();
@@ -785,6 +789,7 @@ function timeoutResult() {
 function endMatch(result) {
   if (G.state !== 'play') return;
   G.state = 'end'; G.result = result; G.endTime = G.time;
+  G.poster = { t: 0, canvas: buildPoster(matchPosterData()) };
 }
 
 /* =====================================================================
@@ -1133,9 +1138,11 @@ function drawHud() {
   }
 }
 function drawMenuBackground() {
-  // faded overview of the arena (phase 5 replaces with a generated poster)
-  const s = Math.max(view.w, view.h) * 1.1;
-  ctx.globalAlpha = 0.25; ctx.drawImage(mapCanvas, (view.w - s) / 2, (view.h - s) / 2, s, s); ctx.globalAlpha = 1;
+  // faded, procedurally generated example poster
+  if (!menuPoster) return;
+  const ph = view.h * 1.15, pw = ph * (CONFIG.poster.w / CONFIG.poster.h);
+  ctx.save(); ctx.globalAlpha = 0.2; ctx.translate(view.w / 2, view.h / 2); ctx.rotate(-0.06);
+  ctx.drawImage(menuPoster, -pw / 2, -ph / 2, pw, ph); ctx.restore();
 }
 function drawMenu() {
   drawMenuBackground();
@@ -1149,14 +1156,7 @@ function drawMenu() {
   const lines = ['RIGHT CLICK  MOVE / ATTACK', 'Q  SKILLSHOT TOWARD CURSOR', 'W  DASH TOWARD CURSOR', 'E  BURST AROUND YOU', 'DESTROY BOTH TOWERS OF A LANE TO UNSHIELD THE BASE'];
   lines.forEach((l, i) => monoText(l, cx, H * 0.3 + titleSize * 0.9 + 180 + i * 18, 12, COLORS.ink, 'center'));
 }
-function drawEnd() {
-  ctx.globalAlpha = 0.85; ctx.fillStyle = COLORS.paper; ctx.fillRect(0, 0, view.w, view.h); ctx.globalAlpha = 1;
-  const W = view.w, H = view.h, win = G.result === 'victory';
-  bigText(win ? 'VICTORY' : 'DEFEAT', W / 2, H * 0.45, Math.min(W / 4.5, 220), COLORS.team[win ? 0 : 1], 'center');
-  monoText(`TIME ${fmtTime(G.endTime)}   K/D ${G.stats.kills}/${G.stats.deaths}   TOWERS ${G.stats.towersDestroyed[0]}`, W / 2, H * 0.45 + 40, 16, COLORS.ink, 'center');
-  button(W / 2 - 250, H * 0.45 + 70, 240, 64, 'RESTART', () => newMatch(), 36);
-  button(W / 2 + 10, H * 0.45 + 70, 240, 64, 'MENU', () => { G.state = 'menu'; }, 36);
-}
+function drawEnd(dt) { if (G.poster) drawPosterEnd(dt); }
 function render(dt) {
   ctx.setTransform(view.dpr, 0, 0, view.dpr, 0, 0);
   ctx.fillStyle = COLORS.paper; ctx.fillRect(0, 0, view.w, view.h);
@@ -1165,8 +1165,214 @@ function render(dt) {
   updateCamera(dt);
   drawWorld();
   drawHud();
-  if (G.state === 'end') drawEnd();
+  if (G.state === 'end') drawEnd(dt);
   applyGrain(ctx, view.w, view.h);
+}
+
+/* ---------- INK LAYER: the match prints itself ---------- */
+// One map-sized canvas that is never cleared during a match; drawn above paper/terrain, below units.
+let inkLayer = null, inkCtx = null;
+function buildInk() {
+  inkLayer = document.createElement('canvas'); inkLayer.width = CONFIG.map.w; inkLayer.height = CONFIG.map.h;
+  inkCtx = inkLayer.getContext('2d');
+}
+function clearInk() { inkCtx.setTransform(1, 0, 0, 1, 0, 0); inkCtx.globalCompositeOperation = 'source-over'; inkCtx.clearRect(0, 0, inkLayer.width, inkLayer.height); }
+// every stamp: multiply, low alpha, random 1–2px misregistration
+function inkStamp(alpha, fn) {
+  const c = inkCtx, a = Math.random() * TAU, m = 1 + Math.random();
+  c.save(); c.globalCompositeOperation = 'multiply'; c.globalAlpha = alpha;
+  c.translate(Math.cos(a) * m, Math.sin(a) * m);
+  fn(c);
+  c.restore();
+}
+function inkSplat(x, y, team, scale) {
+  const n = 6 + Math.floor(Math.random() * 5);
+  inkStamp(CONFIG.poster.splatAlpha, c => {
+    c.fillStyle = COLORS.team[team];
+    for (let i = 0; i < n; i++) {
+      const a = Math.random() * TAU, d = Math.random() * 14 * scale, r = (3 + Math.random() * 9) * scale;
+      c.beginPath(); c.arc(x + Math.cos(a) * d, y + Math.sin(a) * d, r, 0, TAU); c.fill();
+    }
+    // a couple of flung droplets
+    for (let i = 0; i < 3; i++) { const a = Math.random() * TAU, d = (20 + Math.random() * 22) * scale; c.beginPath(); c.arc(x + Math.cos(a) * d, y + Math.sin(a) * d, 1.5 * scale, 0, TAU); c.fill(); }
+  });
+}
+function inkDestroyed(x, y, team, big, time) {
+  inkStamp(0.75, c => {
+    stampX(c, x, y, big ? 110 : 64, big ? 22 : 14, COLORS.ink);
+    c.font = `bold ${big ? 40 : 26}px "Courier New", monospace`; c.fillStyle = COLORS.ink; c.textAlign = 'center'; c.textBaseline = 'top';
+    c.fillText(fmtTime(time), x, y + (big ? 124 : 76));
+  });
+  inkStamp(0.35, c => { halftoneDisc(c, x, y, big ? 150 : 90, 12, 5, COLORS.team[team]); });
+}
+HOOKS.onDeath.push((u) => {
+  if (u.isStructure) inkDestroyed(u.x, u.y, u.team, u.kind === 'base', G.time);
+  inkSplat(u.x, u.y, u.team, u.kind === 'hero' ? 2.6 : u.isStructure ? 3.2 : 1);
+});
+HOOKS.onAbility.push((type, x, y, team, extra) => {
+  const col = COLORS.team[team];
+  if (type === 'Q') inkStamp(0.45, c => halftoneDisc(c, x, y, 46, 8, 3.6, col));
+  else if (type === 'W') inkStamp(0.4, c => {
+    const a = Math.atan2(y - extra.sy, x - extra.sx), nx = -Math.sin(a), ny = Math.cos(a);
+    c.strokeStyle = col; c.lineWidth = 4;
+    for (let i = -1; i <= 1; i++) { c.beginPath(); c.moveTo(extra.sx + nx * i * 8, extra.sy + ny * i * 8); c.lineTo(x + nx * i * 8, y + ny * i * 8); c.stroke(); }
+  });
+  else if (type === 'E') inkStamp(0.4, c => {
+    const R = CONFIG.abilities.E.radius - 16;
+    c.fillStyle = col;
+    for (let i = 0; i < 36; i++) { const a = (i / 36) * TAU; c.beginPath(); c.arc(x + Math.cos(a) * R, y + Math.sin(a) * R, 4, 0, TAU); c.fill(); }
+  });
+});
+function inkTick(dt) {
+  for (const h of [G.player, G.enemyHero]) {
+    if (!h || h.dead) { if (h) h.trail = null; continue; }
+    h.trailT = (h.trailT || 0) - dt;
+    if (h.trailT > 0) continue;
+    h.trailT = CONFIG.poster.trailEvery;
+    const t = h.trail;
+    if (t && Math.hypot(h.x - t.x, h.y - t.y) > 2 && Math.hypot(h.x - t.x, h.y - t.y) < 200) {
+      inkStamp(CONFIG.poster.trailAlpha, c => { c.strokeStyle = COLORS.team[h.team]; c.lineWidth = 3; c.lineCap = 'round'; c.beginPath(); c.moveTo(t.x, t.y); c.lineTo(h.x, h.y); c.stroke(); });
+    }
+    h.trail = { x: h.x, y: h.y };
+  }
+}
+function drawInkLayer() {
+  const cam = G.cam;
+  ctx.save(); ctx.globalCompositeOperation = 'multiply';
+  ctx.drawImage(inkLayer, cam.x, cam.y, view.w, view.h, 0, 0, view.w, view.h);
+  ctx.restore();
+}
+
+/* ---------- POSTER ---------- */
+function buildPoster(d) {
+  const P = CONFIG.poster, W = P.w, H = P.h, rnd = mulberry(d.seed || 5);
+  const pc = document.createElement('canvas'); pc.width = W; pc.height = H;
+  const c = pc.getContext('2d');
+  const big = s => `${s}px Impact, "Arial Narrow", sans-serif`, mono = s => `bold ${s}px "Courier New", monospace`;
+  c.fillStyle = COLORS.paper; c.fillRect(0, 0, W, H);
+  c.fillStyle = COLORS.paperShade; for (let i = 0; i < 40; i++) { c.beginPath(); c.arc(rnd() * W, rnd() * H, 30 + rnd() * 160, 0, TAU); c.fill(); }
+  const winCol = COLORS.team[d.result === 'victory' ? 0 : 1];
+  // header bar
+  c.fillStyle = COLORS.ink; c.fillRect(60, 50, W - 120, 56);
+  c.fillStyle = COLORS.paper; c.font = mono(24); c.textBaseline = 'middle';
+  c.textAlign = 'left'; c.fillText('INK ARENA', 82, 79);
+  c.textAlign = 'right'; c.fillText('MATCH PRINT Nº ' + String(d.serial).padStart(4, '0'), W - 82, 79);
+  // the map: paper/terrain + everything the match inked + structures
+  const mx = 60, my = 130, ms = W - 120;
+  c.drawImage(mapCanvas, mx, my, ms, ms);
+  c.save(); c.globalCompositeOperation = 'multiply'; c.drawImage(d.ink, mx, my, ms, ms); c.restore();
+  const k = ms / CONFIG.map.w;
+  c.save(); c.globalCompositeOperation = 'multiply';
+  for (const s of d.structures) {
+    if (!s.alive) continue;
+    const r = s.r * k * (s.kind === 'base' ? 1.6 : 1.8), x = mx + s.x * k, y = my + s.y * k;
+    c.fillStyle = COLORS.team[s.team]; c.fillRect(x - r + 1.5, y - r - 1, r * 2, r * 2);
+    c.strokeStyle = COLORS.ink; c.lineWidth = s.kind === 'base' ? 4 : 3; c.strokeRect(x - r, y - r, r * 2, r * 2);
+  }
+  c.restore();
+  c.strokeStyle = COLORS.ink; c.lineWidth = 10; c.strokeRect(mx, my, ms, ms);
+  // huge type, double-printed with misregistration
+  const ty = my + ms + 40;
+  c.textAlign = 'left'; c.textBaseline = 'top';
+  let size = 240; c.font = big(size);
+  while (c.measureText(d.result.toUpperCase()).width > W - 120 && size > 80) { size -= 8; c.font = big(size); }
+  c.save(); c.globalCompositeOperation = 'multiply';
+  c.fillStyle = winCol; c.fillText(d.result.toUpperCase(), 60 + 5, ty - 3);
+  c.globalAlpha = 0.9; c.fillStyle = COLORS.ink; c.fillText(d.result.toUpperCase(), 60, ty);
+  c.restore();
+  // stats columns
+  const sy = ty + size * 0.98 + 10;
+  c.fillStyle = COLORS.ink; c.fillRect(60, sy, W - 120, 8);
+  const cols = [['MATCH TIME', fmtTime(d.time)], ['K / D', `${d.kills}/${d.deaths}`], ['TOWERS DESTROYED', String(d.towers)]];
+  const cw = (W - 120) / 3;
+  cols.forEach(([label, val], i) => {
+    const x = 60 + i * cw;
+    c.font = mono(20); c.fillStyle = COLORS.ink; c.textAlign = 'left'; c.fillText(label, x, sy + 22);
+    c.font = big(96); c.fillStyle = i === 1 ? winCol : COLORS.ink; c.fillText(val, x, sy + 48);
+    if (i) { c.fillStyle = COLORS.ink; c.fillRect(x - 16, sy + 22, 4, 130); }
+  });
+  // footer
+  c.fillStyle = COLORS.ink; c.fillRect(60, H - 120, W - 120, 8);
+  c.font = big(64); c.textAlign = 'left'; c.textBaseline = 'alphabetic'; c.fillText(P.date, 60, H - 40);
+  c.font = mono(18); c.textAlign = 'right';
+  c.fillText('PINK #FF3D7F', W - 60, H - 74); c.fillText('BLUE #2B4BFF', W - 60, H - 48);
+  regMark(c, 30, 30, 14); regMark(c, W - 30, 30, 14); regMark(c, 30, H - 30, 14); regMark(c, W - 30, H - 30, 14);
+  applyGrain(c, W, H);
+  return pc;
+}
+function matchPosterData() {
+  return {
+    result: G.result, time: G.endTime, kills: G.stats.kills, deaths: G.stats.deaths, towers: G.stats.towersDestroyed[0],
+    structures: G.units.filter(u => u.isStructure), ink: inkLayer, serial: 1 + Math.floor(Math.random() * 9999), seed: Date.now() & 0xffff,
+  };
+}
+function savePoster() {
+  if (!G.poster) return;
+  G.poster.canvas.toBlob(blob => {
+    if (!blob) return;
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `ink-arena-${G.result}-${fmtTime(G.endTime).replace(':', '')}.png`;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  }, 'image/png');
+}
+// Main menu: a procedurally generated example print
+let menuPoster = null;
+function buildMenuPoster() {
+  const rnd = mulberry(2026);
+  clearInk();
+  const wobblyPath = (pts, team, jitter) => inkStamp(0.35, c => {
+    c.strokeStyle = COLORS.team[team]; c.lineWidth = 3; c.lineCap = 'round'; c.beginPath();
+    const L = polyLength(pts); let first = true;
+    for (let s = 0; s < L; s += 24) { const p = pointAlong(pts, s), x = p.x + (rnd() - 0.5) * jitter, y = p.y + (rnd() - 0.5) * jitter; if (first) { c.moveTo(x, y); first = false; } else c.lineTo(x, y); }
+    c.stroke();
+  });
+  for (let i = 0; i < 26; i++) { const lane = LANE_NAMES[i % 3], team = i % 2; wobblyPath(lanePointsFor(team, lane).slice(0), team, 150); }
+  for (let i = 0; i < 140; i++) {
+    const lane = LANE_NAMES[Math.floor(rnd() * 3)], pts = LANES[lane], p = pointAlong(pts, polyLength(pts) * (0.25 + rnd() * 0.5));
+    inkSplat(p.x + (rnd() - 0.5) * 220, p.y + (rnd() - 0.5) * 220, rnd() < 0.5 ? 0 : 1, rnd() < 0.08 ? 2.6 : 1);
+    if (rnd() < 0.2) inkStamp(0.4, c => halftoneDisc(c, p.x, p.y, 46, 8, 3.6, COLORS.team[rnd() < 0.5 ? 0 : 1]));
+  }
+  const structures = G.units.filter(u => u.isStructure).map(u => ({ ...u }));
+  let tc = 61;
+  for (const s of structures) if (s.kind === 'tower' && s.tier === 1 && rnd() < 0.6) { s.alive = false; inkDestroyed(s.x, s.y, s.team, false, (tc += 23 + rnd() * 30)); }
+  menuPoster = buildPoster({ result: 'victory', time: 247, kills: 4, deaths: 2, towers: structures.filter(s => !s.alive && s.team === 1).length, structures, ink: inkLayer, serial: 1, seed: 9 });
+  clearInk();
+}
+function drawPosterEnd(dt) {
+  const P = CONFIG.poster, po = G.poster;
+  po.t += dt;
+  ctx.globalAlpha = 0.7; ctx.fillStyle = COLORS.paper; ctx.fillRect(0, 0, view.w, view.h); ctx.globalAlpha = 1;
+  const side = view.w > view.h * 1.05;
+  const ph = side ? view.h - 80 : view.h - 160, pw = ph * (P.w / P.h);
+  const px = side ? Math.max(20, view.w / 2 - pw / 2 - 150) : view.w / 2 - pw / 2;
+  const k = clamp(po.t / P.printTime, 0, 1), ease = 1 - Math.pow(1 - k, 3);
+  const py = 40 + (view.h - 40) * (1 - ease);                 // slides up from below
+  const reveal = ph * k;                                      // scanline reveal, top to bottom
+  ctx.fillStyle = COLORS.ink; ctx.fillRect(px + 10, py + 10, pw, ph);  // offset print shadow block
+  ctx.save(); ctx.beginPath(); ctx.rect(px, py, pw, reveal); ctx.clip();
+  ctx.drawImage(po.canvas, px, py, pw, ph);
+  ctx.restore();
+  if (reveal < ph) {
+    ctx.fillStyle = COLORS.paper; ctx.fillRect(px, py + reveal, pw, ph - reveal);
+    // scanlines below the print head
+    ctx.fillStyle = COLORS.halfInk; for (let y = py + reveal; y < py + ph; y += 4) ctx.fillRect(px, y, pw, 1);
+    ctx.fillStyle = COLORS.team[G.result === 'victory' ? 0 : 1]; ctx.fillRect(px - 12, py + reveal - 3, pw + 24, 8);
+    ctx.fillStyle = COLORS.ink; ctx.fillRect(px - 12, py + reveal + 5, pw + 24, 3);
+  }
+  ctx.strokeStyle = COLORS.ink; ctx.lineWidth = 4; ctx.strokeRect(px, py, pw, ph);
+  if (k >= 1) {
+    if (side) {
+      const bx = px + pw + 40, by = view.h / 2 - 80;
+      monoText('PRINT COMPLETE', bx, by - 20, 13, COLORS.ink);
+      button(bx, by, 260, 70, 'SAVE POSTER', savePoster, 36);
+      button(bx, by + 90, 260, 70, 'PLAY AGAIN', () => newMatch(), 36);
+    } else {
+      button(view.w / 2 - 250, view.h - 100, 240, 64, 'SAVE POSTER', savePoster, 32);
+      button(view.w / 2 + 10, view.h - 100, 240, 64, 'PLAY AGAIN', () => newMatch(), 32);
+    }
+  } else monoText('PRINTING…', px + pw / 2, Math.min(view.h - 20, py + ph + 26), 14, COLORS.ink, 'center');
 }
 
 /* =====================================================================
@@ -1222,21 +1428,25 @@ window.addEventListener('keydown', e => {
    ===================================================================== */
 let lastT = performance.now();
 function frame(now) {
+  requestAnimationFrame(frame);           // schedule first: an exception can never stop the loop
   const dt = Math.min(0.1, (now - lastT) / 1000); lastT = now;
-  if (G.state === 'play') {
-    const total = dt * (G.fast ? CONFIG.sim.fastMul : 1);
-    const steps = Math.max(1, Math.ceil(total / CONFIG.sim.maxStep)), h = total / steps;
-    for (let i = 0; i < steps && G.state === 'play'; i++) update(h);
-  }
-  render(dt);
-  requestAnimationFrame(frame);
+  try {
+    if (G.state === 'play') {
+      const total = dt * (G.fast ? CONFIG.sim.fastMul : 1);
+      const steps = Math.max(1, Math.ceil(total / CONFIG.sim.maxStep)), h = total / steps;
+      for (let i = 0; i < steps && G.state === 'play'; i++) update(h);
+    }
+  } catch (err) { console.error(err); }
+  try { render(dt); } catch (err) { console.error(err); ctx.restore && ctx.setTransform(1, 0, 0, 1, 0, 0); }
 }
 resize();
 buildNav();
 buildGrain();
 buildMapCanvas();
 buildMinimap();
+buildInk();
 newMatch();
+buildMenuPoster();
 G.state = 'menu';
 requestAnimationFrame(frame);
 </script>

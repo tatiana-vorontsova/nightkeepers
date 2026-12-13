@@ -35,7 +35,14 @@ const CONFIG = {
   },
   tower: { hp: 1100, dmg: 75, heroDmg: 55, range: 400, atkCd: 1.0, radius: 34, projSpeed: 850 },
   base:  { hp: 2600, dmg: 110, heroDmg: 90, range: 460, atkCd: 0.9, radius: 70, projSpeed: 900 },
-  player: { hpMul: 1.3, oocRegen: 20, oocDelay: 4, recallTime: 2.5, lowHp: 0.35 },   // player-only helpers
+  player: { oocRegen: 20, oocDelay: 4, recallTime: 2.5, lowHp: 0.35 },   // player-only helpers
+  // Difficulty presets. *Mul values scale the base numbers above.
+  difficulty: {
+    default: 'easy',
+    easy:   { playerHp: 1.5, playerDmg: 1.25, incoming: 0.7, aiDmg: 0.7,  aiHp: 0.85, aiCd: 1.6,  aimError: 90, fightHpRatio: 1.35, think: 0.35, respawn: 3 },
+    normal: { playerHp: 1.3, playerDmg: 1.0,  incoming: 1.0, aiDmg: 1.0,  aiHp: 1.0,  aiCd: 1.0,  aimError: 48, fightHpRatio: 1.05, think: 0.15, respawn: 5 },
+    hard:   { playerHp: 1.0, playerDmg: 1.0,  incoming: 1.1, aiDmg: 1.15, aiHp: 1.1,  aiCd: 0.85, aimError: 22, fightHpRatio: 0.85, think: 0.12, respawn: 6 },
+  },
   hints: { enabled: true, show: 5.5 },
   abilities: {
     Q: { cd: 5, range: 760, speed: 1150, dmg: 95, radius: 16 },               // skillshot
@@ -253,6 +260,9 @@ const G = {
   stats: { kills: 0, deaths: 0, towersDestroyed: [0, 0] },   // towersDestroyed[team] = towers that team destroyed
   cam: { x: 0, y: 0 }, mouse: { sx: 0, sy: 0, x: 0, y: 0 },
 };
+let difficulty = (() => { try { const d = localStorage.getItem('inkArenaDifficulty'); if (CONFIG.difficulty[d]) return d; } catch (e) {} return CONFIG.difficulty.default; })();
+const DIFF = () => CONFIG.difficulty[difficulty];
+function setDifficulty(d) { difficulty = d; try { localStorage.setItem('inkArenaDifficulty', d); } catch (e) {} }
 const HOOKS = { onDeath: [], onHit: [], onAbility: [] };   // extension points (ink layer etc.)
 
 function newMatch() {
@@ -277,7 +287,7 @@ function newMatch() {
     const sp = spawnPoint(team);
     const h = makeUnit('hero', team, sp.x, sp.y);
     h.order = null; h.isPlayer = team === 0; h.cd = { Q: 0, W: 0, E: 0 }; h.dash = null; h.recall = null;
-    if (h.isPlayer) { h.maxHp = h.hp = Math.round(h.maxHp * CONFIG.player.hpMul); }
+    h.maxHp = h.hp = Math.round(h.maxHp * (h.isPlayer ? DIFF().playerHp : DIFF().aiHp));
     h.state = 'lane'; h.lane = null; h.vx = 0; h.vy = 0;
     G.units.push(h);
     if (team === 0) G.player = h; else G.enemyHero = h;
@@ -304,6 +314,9 @@ function canDamage(src, tgt) { return isActive(tgt) && src.team !== tgt.team && 
 
 function dealDamage(src, tgt, amt, kind) {
   if (!canDamage(src, tgt)) return false;
+  const D = DIFF();
+  if (tgt.kind === 'hero' && tgt.isPlayer) amt *= D.incoming;          // everything hurts the player less on easy
+  if (src.kind === 'hero') amt *= src.isPlayer ? D.playerDmg : D.aiDmg;
   tgt.hp -= amt; tgt.hitFlash = 0.12;
   if (src.kind === 'hero' && tgt.kind === 'hero') src.aggroT = CONFIG.hero.aggroTime;
   if (tgt.kind === 'hero') { tgt.lastAttacker = src; tgt.lastHurtT = G.time; }
@@ -314,7 +327,7 @@ function dealDamage(src, tgt, amt, kind) {
 function killUnit(u, killer) {
   u.hp = 0;
   if (u.kind === 'hero') {
-    u.dead = true; u.respawnT = CONFIG.match.respawnTime; u.path = null; u.order = null; u.target = null; u.recall = null;
+    u.dead = true; u.respawnT = DIFF().respawn; u.path = null; u.order = null; u.target = null; u.recall = null;
     u.killedBy = killer ? killer.kind : null;
     if (u.team === 0) G.stats.deaths++; else G.stats.kills++;
   } else {
@@ -578,7 +591,7 @@ function castQ(h, tx, ty) {
   const A = CONFIG.abilities.Q;
   if (h.dead || h.cd.Q > 0 || h.dash) return false;
   const ang = Math.atan2(ty - h.y, tx - h.x);
-  h.face = ang; h.cd.Q = A.cd;
+  h.face = ang; h.cd.Q = A.cd * (h.isPlayer ? 1 : DIFF().aiCd);
   G.projectiles.push({ kind: 'q', x: h.x + Math.cos(ang) * h.r, y: h.y + Math.sin(ang) * h.r,
     vx: Math.cos(ang) * A.speed, vy: Math.sin(ang) * A.speed, left: A.range, team: h.team, src: h, dmg: A.dmg, r: A.radius });
   return true;
@@ -588,7 +601,7 @@ function castW(h, tx, ty) {
   if (h.dead || h.cd.W > 0 || h.dash) return false;
   const ang = Math.atan2(ty - h.y, tx - h.x);
   const len = Math.min(A.distance, Math.max(60, Math.hypot(tx - h.x, ty - h.y)));
-  h.face = ang; h.cd.W = A.cd;
+  h.face = ang; h.cd.W = A.cd * (h.isPlayer ? 1 : DIFF().aiCd);
   h.dash = { vx: Math.cos(ang) * len / A.duration, vy: Math.sin(ang) * len / A.duration, t: A.duration, hit: new Set(), sx: h.x, sy: h.y };
   if (h.order && h.order.type === 'move') h.order = null;
   h.path = null;
@@ -613,7 +626,7 @@ function updateDash(h, dt) {
 function castE(h) {
   const A = CONFIG.abilities.E;
   if (h.dead || h.cd.E > 0 || h.dash) return false;
-  h.cd.E = A.cd;
+  h.cd.E = A.cd * (h.isPlayer ? 1 : DIFF().aiCd);
   let hits = 0;
   for (const u of G.units) {
     if (u.isStructure || !canDamage(h, u)) continue;
@@ -658,7 +671,7 @@ function aiWantsFight(h, p) {
   if (d > C.fightRange) return false;
   const mine = h.hp / h.maxHp, theirs = p.hp / p.maxHp;
   const recentlyHit = h.lastAttacker === p && G.time - h.lastHurtT < 1.5;
-  let fav = mine >= theirs * C.fightHpRatio || theirs < 0.3 || (recentlyHit && mine > 0.45);
+  let fav = mine >= theirs * DIFF().fightHpRatio || theirs < 0.3 || (recentlyHit && mine > 0.45);
   if (h.cd.Q <= 0 && h.cd.E <= 0 && mine > 0.5) fav = fav || mine >= theirs * 0.65;
   if (structureCovering(h.team, p.x, p.y, 0, false) && mine > 0.4) fav = true;           // player is under MY tower
   const covered = structureCovering(h.team, p.x, p.y, 40, true);                         // player is under THEIR tower
@@ -700,7 +713,8 @@ function aiFight(h, p, dt) {
   const A = CONFIG.abilities, C = CONFIG.ai, d = dist(h, p);
   if (h.cd.Q <= 0 && d < A.Q.range * 0.95 && los(h.x, h.y, p.x, p.y)) {
     const t = (d / A.Q.speed) * C.lead;
-    castQ(h, p.x + p.vx * t + rand(-C.aimError, C.aimError), p.y + p.vy * t + rand(-C.aimError, C.aimError));
+    const err = DIFF().aimError;
+    castQ(h, p.x + p.vx * t + rand(-err, err), p.y + p.vy * t + rand(-err, err));
   }
   if (h.cd.E <= 0 && d < A.E.radius + p.r - 15) castE(h);
   if (h.cd.W <= 0 && d > h.range + 40 && d < h.range + A.W.distance && p.hp / p.maxHp < 0.5 &&
@@ -741,7 +755,7 @@ function updateAI(h, dt) {
   if (!h.lane) { h.lane = aiChooseLane(h); h.laneT = C.laneRethink; }
   h.thinkT = (h.thinkT || 0) - dt;
   if (h.thinkT <= 0) {
-    h.thinkT = C.think;
+    h.thinkT = DIFF().think;
     if (h.state === 'retreat') { if (dist(h, base) < CONFIG.hero.fountainRange * 0.7) h.state = 'heal'; }
     else if (h.state === 'heal') { if (hpf >= C.healedHp) { h.state = 'lane'; h.lane = aiChooseLane(h); h.laneT = C.laneRethink; } }
     else if (hpf < C.retreatHp) h.state = 'retreat';
@@ -1140,8 +1154,8 @@ function bigText(str, x, y, size, color, align = 'left', baseline = 'alphabetic'
 function monoText(str, x, y, size, color, align = 'left', baseline = 'alphabetic') {
   ctx.font = `bold ${size}px ${FONT_MONO}`; ctx.fillStyle = color; ctx.textAlign = align; ctx.textBaseline = baseline; ctx.fillText(str, x, y);
 }
-function button(x, y, w, h, label, action, size = 30) {
-  const m = G.mouse, hover = m.sx >= x && m.sx <= x + w && m.sy >= y && m.sy <= y + h;
+function button(x, y, w, h, label, action, size = 30, selected = false) {
+  const m = G.mouse, hover = selected || (m.sx >= x && m.sx <= x + w && m.sy >= y && m.sy <= y + h);
   ctx.fillStyle = hover ? COLORS.ink : COLORS.paper; ctx.fillRect(x, y, w, h);
   ctx.strokeStyle = COLORS.ink; ctx.lineWidth = 5; ctx.strokeRect(x, y, w, h);
   bigText(label, x + w / 2, y + h / 2 + 2, size, hover ? COLORS.paper : COLORS.ink, 'center', 'middle');
@@ -1216,7 +1230,7 @@ function drawHud() {
   drawAbilityBox(x0 + (size + gap) * 2, y0, size, 'E', 'BURST', p.cd.E, A.E.cd, p.dead);
   UI.hudRects = [{ x: 0, y: 0, w: W, h: 72 }, { x: x0 - 10, y: y0 - 50, w: total + 20, h: size + 80 }];
   drawMinimap();
-  monoText('RMB MOVE / ATTACK · Q W E ABILITIES · B RECALL · F1 F2 F3 DEBUG', 18, 76, 11, COLORS.ink);
+  monoText(difficulty.toUpperCase() + ' · RMB MOVE / ATTACK · Q W E ABILITIES · B RECALL · F1 F2 F3 DEBUG', 18, 76, 11, COLORS.ink);
   drawEnemyArrow();
   // warnings (most urgent first)
   let warn = null;
@@ -1281,9 +1295,11 @@ function drawMenu() {
   bigText('ARENA', cx, H * 0.3 + titleSize * 0.9, titleSize, COLORS.ink, 'center');
   ctx.fillStyle = COLORS.ink; ctx.fillRect(cx - 230, H * 0.3 + titleSize * 0.9 + 22, 460, 8);
   monoText('THREE LANES · TWO INKS · FIVE MINUTES', cx, H * 0.3 + titleSize * 0.9 + 52, 13, COLORS.ink, 'center');
-  button(cx - 120, H * 0.3 + titleSize * 0.9 + 76, 240, 70, 'PLAY', () => newMatch(), 44);
+  const top = H * 0.3 + titleSize * 0.9;
+  button(cx - 120, top + 76, 240, 70, 'PLAY', () => newMatch(), 44);
+  ['easy', 'normal', 'hard'].forEach((d, i) => button(cx - 170 + i * 116, top + 160, 108, 38, d.toUpperCase(), () => setDifficulty(d), 22, difficulty === d));
   const lines = ['RIGHT CLICK  MOVE / ATTACK', 'Q  SKILLSHOT TOWARD CURSOR', 'W  DASH TOWARD CURSOR', 'E  BURST AROUND YOU', 'B  RECALL TO BASE (HEALS YOU)', 'DESTROY BOTH TOWERS OF A LANE TO UNSHIELD THE BASE'];
-  lines.forEach((l, i) => monoText(l, cx, H * 0.3 + titleSize * 0.9 + 180 + i * 18, 12, COLORS.ink, 'center'));
+  lines.forEach((l, i) => monoText(l, cx, top + 232 + i * 18, 12, COLORS.ink, 'center'));
 }
 function drawEnd(dt) { if (G.poster) drawPosterEnd(dt); }
 function render(dt) {
@@ -1385,7 +1401,7 @@ function buildPoster(d) {
   c.fillStyle = COLORS.ink; c.fillRect(60, 50, W - 120, 56);
   c.fillStyle = COLORS.paper; c.font = mono(24); c.textBaseline = 'middle';
   c.textAlign = 'left'; c.fillText('INK ARENA', 82, 79);
-  c.textAlign = 'right'; c.fillText('MATCH PRINT Nº ' + String(d.serial).padStart(4, '0'), W - 82, 79);
+  c.textAlign = 'right'; c.fillText((d.diff ? d.diff.toUpperCase() + ' · ' : '') + 'MATCH PRINT Nº ' + String(d.serial).padStart(4, '0'), W - 82, 79);
   // the map: paper/terrain + everything the match inked + structures
   const mx = 60, my = 130, ms = W - 120;
   c.drawImage(mapCanvas, mx, my, ms, ms);
@@ -1432,7 +1448,7 @@ function buildPoster(d) {
 function matchPosterData() {
   return {
     result: G.result, time: G.endTime, kills: G.stats.kills, deaths: G.stats.deaths, towers: G.stats.towersDestroyed[0],
-    structures: G.units.filter(u => u.isStructure), ink: inkLayer, serial: 1 + Math.floor(Math.random() * 9999), seed: Date.now() & 0xffff,
+    structures: G.units.filter(u => u.isStructure), ink: inkLayer, serial: 1 + Math.floor(Math.random() * 9999), diff: difficulty, seed: Date.now() & 0xffff,
   };
 }
 function savePoster() {
